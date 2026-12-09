@@ -409,6 +409,25 @@ class EventsTest extends TestCase {
         $this->assertSame('/[x]/…', $this->lines()[0]['ctx']['location']);
     }
 
+    public function testLocationOfPostOnlyRouteKeepsTheRequestLine(): void {
+        $app = $this->app();
+        $app->route('POST', '/logout', EventsCtrl::class, 'hello');
+        $app->get('/go-post', EventsCtrl::class, 'redirectToLogout');
+        $log = $this->dir . 'php-error.log';
+        $previousLog = ini_set('error_log', $log);
+
+        try {
+            $response = $app->handle(new Request(method: 'GET', path: '/go-post'));
+        } finally {
+            ini_set('error_log', (string) $previousLog);
+        }
+
+        $this->assertSame('/logout', $response->headers['Location']);
+        $this->assertCount(1, $this->lines());
+        $this->assertSame('/logout', $this->lines()[0]['ctx']['location']);
+        $this->assertFileDoesNotExist($log);
+    }
+
     public function testForgetQueueKeepsEntriesAddedForOpenDays(): void {
         $this->app();
         Events::queueForget('user:1', $this->dir);
@@ -547,6 +566,10 @@ class EventsCtrl {
 
     public function redirectToUnmatchedPath(): Response {
         return Response::redirect('/sample123456789/details');
+    }
+
+    public function redirectToLogout(): Response {
+        return Response::redirect('/logout');
     }
 
     public function boom(): Response {

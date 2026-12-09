@@ -1520,14 +1520,7 @@ namespace PFrame {
          * @return array{pattern: string, name: ?string, controller: string, action: string, params: array<string, string>, middleware: array<callable>}|null
          */
         private function matchRoute(string $method, string $path, bool $isAjax): ?array {
-            $normalizedPath = $this->normalizeStaticPath($path);
-
-            $match = $this->matchRouteIndexes($this->staticRoutesByMethod[$method][$normalizedPath] ?? [], $path, $isAjax, true);
-            if ($match !== null) {
-                return $match;
-            }
-
-            $match = $this->matchRouteIndexes($this->routesByMethod[$method] ?? [], $path, $isAjax);
+            $match = $this->findRoute($method, $path, $isAjax);
             if ($match !== null) {
                 return $match;
             }
@@ -1538,6 +1531,16 @@ namespace PFrame {
             }
 
             return null;
+        }
+
+        /**
+         * @return array{pattern: string, name: ?string, controller: string, action: string, params: array<string, string>, middleware: array<callable>}|null
+         */
+        private function findRoute(string $method, string $path, bool $isAjax): ?array {
+            $normalizedPath = $this->normalizeStaticPath($path);
+
+            return $this->matchRouteIndexes($this->staticRoutesByMethod[$method][$normalizedPath] ?? [], $path, $isAjax, true)
+                ?? $this->matchRouteIndexes($this->routesByMethod[$method] ?? [], $path, $isAjax);
         }
 
         /**
@@ -1646,13 +1649,8 @@ namespace PFrame {
         /** @return list<string> */
         private function allowedMethodsForPath(string $method, string $path, bool $isAjax): array {
             $allowed = [];
-            $normalizedPath = $this->normalizeStaticPath($path);
-            foreach ($this->routesByMethod as $httpMethod => $indexes) {
-                if ($httpMethod === $method) {
-                    continue;
-                }
-                if ($this->matchRouteIndexes($this->staticRoutesByMethod[$httpMethod][$normalizedPath] ?? [], $path, $isAjax, true) !== null
-                    || $this->matchRouteIndexes($indexes, $path, $isAjax) !== null) {
+            foreach (array_keys($this->routesByMethod) as $httpMethod) {
+                if ($httpMethod !== $method && $this->findRoute($httpMethod, $path, $isAjax) !== null) {
                     $allowed[] = $httpMethod;
                 }
             }
@@ -1926,7 +1924,7 @@ namespace PFrame {
             if (is_array($parts) && isset($parts['host'])) {
                 return ($parts['scheme'] ?? 'https') . '://' . $parts['host'] . '/…';
             }
-            $match = $this->matchRoute('GET', $path, false);
+            $match = $this->findRoute('GET', $path, false);
             if ($match === null) {
                 $segments = explode('/', trim($path, '/'));
                 return Events::safePath('/' . $segments[0]) . (count($segments) > 1 ? '/…' : '');
@@ -2216,7 +2214,11 @@ namespace PFrame {
                 return;
             }
             if (session_status() === PHP_SESSION_ACTIVE) {
-                session_write_close();
+                try {
+                    session_write_close();
+                } catch (\Throwable $e) { // @phpstan-ignore catch.neverThrown (session_write_close() wywołuje write() własnego handlera, który może rzucić wyjątek.)
+                    error_log('[PFrame] Event shutdown session close failed: ' . $e::class);
+                }
             }
             $this->logRequestEvent($fatal);
         }
