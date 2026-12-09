@@ -36,6 +36,8 @@ Jednoplikowy mikroframework PHP 8.4+ bez zależności runtime, kopiowany do kons
 
 - Limit `max_request_body_bytes` nie zastępuje limitów serwera WWW ani `post_max_size` / `upload_max_filesize`.
 - Po logowaniu `Session::regenerate()`; flash ustawiaj przed czyszczeniem sesji (`session_regenerate_id(true)`, nie `destroy()`). Logout = POST + CSRF.
+- Unieważnienie sesji przez usunięcie jej wiersza w `sessions` jest trwałe także dla żądań w toku: `Session` nie odtwarza przy zapisie wiersza sesji odczytanej jako aktywna (wiersz istniał i nie był przeterminowany przy `read()`). Gwarancja dotyczy tego samego ID w tym samym cyklu odczyt–zapis: wiersz przeterminowany przy `read()` liczy się jako brak, a regeneracja zapisuje całe bieżące `$_SESSION` pod nowym ID. Konsument, który usuwa wiersz własnej bieżącej sesji i chce ją zachować, wyklucza bieżące ID z `DELETE` albo regeneruje ID sesji; gdy ma zostać sam flash (np. po „wyloguj wszędzie”), przed zapisem pod nowym ID usuwa z `$_SESSION` dane logowania.
+- Zapis niezmienionych danych bez trafionego `read()` (nowe ID, wiersz przeterminowany przy odczycie, `updateTimestamp()` bez `read()`) sprawdza aktualność wiersza w samej instrukcji SQL: aktywny wiersz dostaje tylko nowy `stamp`, przeterminowany jest zastępowany w całości, a brakujący powstaje.
 - `run()` i `sendAndExit()` zamykają sesję przed wysłaniem odpowiedzi, więc zapis do `$_SESSION` w callbacku `SseResponse` ani w shutdown handlerze nie jest utrwalany.
 - `TickTask::command()` uruchamia przez shell (`;` i `&&` działają): tylko stałe komendy albo `escapeshellarg()`.
 - CSP wymaga `style-src 'unsafe-inline'` (strony błędów, DebugBar); skryptów bez `unsafe-inline`.

@@ -59,6 +59,8 @@ class SessionLockTimeoutTest extends TestCase {
         $this->releaseHeldLock();
         session_set_save_handler(new \SessionHandler(), false);
         ini_set('session.use_cookies', $this->useCookiesSnapshot);
+        // Stan po register(); test wyłączający strict mode może go przywrócić dopiero po zamknięciu sesji.
+        ini_set('session.use_strict_mode', '1');
         $_SERVER = $this->serverSnapshot;
         foreach (glob($this->dir . '/{,locks/}*', GLOB_BRACE) ?: [] as $file) {
             if (is_file($file)) {
@@ -232,6 +234,49 @@ class SessionLockTimeoutTest extends TestCase {
         $this->assertTrue($this->app()->startSession());
         $this->assertNotSame(self::SID, session_id());
         $this->assertSame([], $_SESSION);
+    }
+
+    public function testSessionRevokedDuringRequestIsNotRestoredOnClose(): void {
+        foreach (['changed', 'unchanged'] as $case) {
+            $this->db->exec(
+                'INSERT OR REPLACE INTO sessions (session_id, data, ip, agent, stamp) VALUES (?, ?, ?, ?, ?)',
+                [self::SID, 'user_id|i:42;', '10.0.0.1', 'agent', time() - 600],
+            );
+            session_id(self::SID);
+            $this->assertTrue($this->app()->startSession(), $case);
+            $this->assertSame(42, $_SESSION['user_id'] ?? null, $case);
+
+            // „Wyloguj wszędzie” z innego żądania; nie bierze blokady sesji.
+            $this->db->exec('DELETE FROM sessions WHERE session_id = ?', [self::SID]);
+            if ($case === 'changed') {
+                $_SESSION['seen'] = true;
+            }
+
+            $this->assertTrue(session_write_close(), $case);
+            $this->assertSame([], $this->storedRow(), $case);
+            $this->assertTrue($this->lockIsFree(self::SID), $case);
+        }
+    }
+
+    public function testClosingEmptySessionKeepsRowRefreshedAfterExpiredRead(): void {
+        $this->db->exec('UPDATE sessions SET stamp = 1 WHERE session_id = ?', [self::SID]);
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.9';
+        $_SERVER['HTTP_USER_AGENT'] = 'other-agent';
+        // Bez strict mode read() dostaje przeterminowane ID, jak wtedy, gdy sesja wygasa między validateId() a read().
+        ini_set('session.use_strict_mode', '0');
+        $this->assertTrue($this->app()->startSession());
+        $this->assertSame(self::SID, session_id());
+        $this->assertSame([], $_SESSION);
+
+        // Inne żądanie odświeża ten sam wiersz, zanim pusta sesja zostanie zamknięta.
+        $this->db->exec('UPDATE sessions SET stamp = ? WHERE session_id = ?', [time() - 600, self::SID]);
+
+        $this->assertTrue(session_write_close());
+        $row = $this->storedRow();
+        $this->assertGreaterThanOrEqual(time() - 1, (int) $row['stamp']);
+        unset($row['stamp']);
+        $this->assertSame(['data' => 'user_id|i:42;', 'ip' => '10.0.0.1', 'agent' => 'agent'], $row);
+        $this->assertTrue($this->lockIsFree(self::SID));
     }
 
     public function testRegenerateWithoutDeleteKeepsOldSessionRow(): void {

@@ -315,19 +315,159 @@ class SessionTest extends TestCase {
         $this->assertTrue($session->write('same-second', 'payload'));
     }
 
-    public function testUpdateTimestampRestoresRowDeletedAfterRead(): void {
+    public function testChangedWriteDoesNotRestoreRowRevokedAfterRead(): void {
         $session = new Session($this->db, advisory: false);
-        $session->write('gc-race', 'payload');
-        $this->db->exec('UPDATE sessions SET stamp = ? WHERE session_id = ?', [time() - 600, 'gc-race']);
+        $session->write('revoked', 'user_id|i:42;');
         $session->open('', '');
-        $this->assertSame('payload', $session->read('gc-race'));
-        $this->db->exec('DELETE FROM sessions WHERE session_id = ?', ['gc-race']);
+        $this->assertSame('user_id|i:42;', $session->read('revoked'));
+        $this->db->exec('DELETE FROM sessions WHERE session_id = ?', ['revoked']);
 
-        $this->assertTrue($session->updateTimestamp('gc-race', 'payload'));
-        $this->assertSame('payload', $this->db->var('SELECT data FROM sessions WHERE session_id = ?', ['gc-race']));
+        $this->assertTrue($session->write('revoked', 'user_id|i:42;seen|b:1;'));
+        $this->assertTrue($session->write('revoked', 'user_id|i:42;seen|b:2;'));
+        $this->assertNull($this->db->var('SELECT 1 FROM sessions WHERE session_id = ?', ['revoked']));
     }
 
-    public function testWriteDoesFullInsertWhenDataChanged(): void {
+    public function testUnchangedWriteAndUpdateTimestampDoNotRestoreRowRevokedAfterRead(): void {
+        foreach (['write', 'updateTimestamp'] as $method) {
+            $session = new Session($this->db, advisory: false);
+            $session->write('revoked', 'payload');
+            // Stary stamp (w granicach czasu życia) omija próg odświeżania, więc zapis sięga do bazy.
+            $this->db->exec('UPDATE sessions SET stamp = ? WHERE session_id = ?', [time() - 600, 'revoked']);
+            $session->open('', '');
+            $this->assertSame('payload', $session->read('revoked'), $method);
+            $this->db->exec('DELETE FROM sessions WHERE session_id = ?', ['revoked']);
+
+            $this->assertTrue($session->{$method}('revoked', 'payload'), $method);
+            $this->assertTrue($session->{$method}('revoked', 'payload'), $method);
+            $this->assertNull($this->db->var('SELECT 1 FROM sessions WHERE session_id = ?', ['revoked']), $method);
+        }
+    }
+
+    public function testNewSessionRowIsCreatedEvenWithEmptyOrUnchangedData(): void {
+        $previous = ini_get('session.gc_maxlifetime');
+        ini_set('session.gc_maxlifetime', '60');
+        $this->db->exec('INSERT INTO sessions (session_id, data, stamp) VALUES (?, ?, ?)', ['expired', 'old', 1]);
+
+        try {
+            foreach (['write', 'updateTimestamp'] as $method) {
+                $session = new Session($this->db, advisory: false);
+                $session->open('', '');
+                $this->assertSame('', $session->read('new-' . $method));
+                $this->assertTrue($session->{$method}('new-' . $method, ''));
+                $this->assertSame('', $this->db->var('SELECT data FROM sessions WHERE session_id = ?', ['new-' . $method]));
+            }
+
+            $session = new Session($this->db, advisory: false);
+            $session->open('', '');
+            $this->assertSame('', $session->read('expired'));
+            $this->assertTrue($session->write('expired', ''));
+            $this->assertSame(
+                ['data' => '', 'fresh' => 1],
+                $this->db->row('SELECT data, stamp >= ? AS fresh FROM sessions WHERE session_id = ?', [time() - 1, 'expired']),
+            );
+        } finally {
+            if (is_string($previous)) {
+                ini_set('session.gc_maxlifetime', $previous);
+            }
+        }
+    }
+
+    public function testStampRefreshWithoutReadHitKeepsActiveRowDataAndMetadata(): void {
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.9';
+        $_SERVER['HTTP_USER_AGENT'] = 'other-agent';
+        // [metoda, czy read() widzi wiersz jeszcze przeterminowany, dane przekazane do zapisu]
+        $cases = [
+            'updateTimestamp bez read()' => ['updateTimestamp', false, 'other'],
+            'write po read() przeterminowanego wiersza' => ['write', true, ''],
+            'updateTimestamp po read() przeterminowanego wiersza' => ['updateTimestamp', true, ''],
+        ];
+
+        foreach ($cases as $case => [$method, $readExpired, $data]) {
+            $this->db->exec(
+                'INSERT OR REPLACE INTO sessions (session_id, data, ip, agent, stamp) VALUES (?, ?, ?, ?, ?)',
+                ['live', 'user_id|i:42;', '10.0.0.1', 'agent', $readExpired ? 1 : time() - 600],
+            );
+            $session = new Session($this->db, advisory: false);
+            $session->open('', '');
+            if ($readExpired) {
+                $this->assertSame('', $session->read('live'), $case);
+                // Inne żądanie odświeża wiersz między read() a zapisem; bez blokad nic go nie wstrzymuje.
+                $this->db->exec('UPDATE sessions SET stamp = ? WHERE session_id = ?', [time() - 600, 'live']);
+            }
+
+            $this->assertTrue($session->{$method}('live', $data), $case);
+            $this->assertSame(
+                ['data' => 'user_id|i:42;', 'ip' => '10.0.0.1', 'agent' => 'agent', 'fresh' => 1],
+                $this->db->row('SELECT data, ip, agent, stamp >= ? AS fresh FROM sessions WHERE session_id = ?', [time() - 1, 'live']),
+                $case,
+            );
+        }
+    }
+
+    public function testStampRefreshWithoutReadReplacesExpiredRowAndCreatesNewOne(): void {
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.9';
+        $_SERVER['HTTP_USER_AGENT'] = 'other-agent';
+        $this->db->exec(
+            'INSERT INTO sessions (session_id, data, ip, agent, stamp) VALUES (?, ?, ?, ?, ?)',
+            ['expired', 'user_id|i:42;', '10.0.0.1', 'agent', 1],
+        );
+
+        foreach (['expired', 'brand-new'] as $id) {
+            $session = new Session($this->db, advisory: false);
+            $session->open('', '');
+            $this->assertTrue($session->updateTimestamp($id, 'other'), $id);
+            $this->assertSame(
+                ['data' => 'other', 'ip' => '203.0.113.9', 'agent' => 'other-agent', 'fresh' => 1],
+                $this->db->row('SELECT data, ip, agent, stamp >= ? AS fresh FROM sessions WHERE session_id = ?', [time() - 1, $id]),
+                $id,
+            );
+        }
+    }
+
+    public function testMysqlStampRefreshWithoutReadHitChecksRowFreshnessInTheUpsert(): void {
+        $db = $this->getMockBuilder(Db::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods(['driver', 'exec'])
+            ->getMock();
+        $db->method('driver')->willReturn('mysql');
+        $cutoff = time() - (int) ini_get('session.gc_maxlifetime');
+        $db->expects($this->once())
+            ->method('exec')
+            ->with(
+                // stamp na końcu: MySQL przypisuje od lewej, a warunki pozostałych kolumn czytają stary stamp.
+                'INSERT INTO sessions (session_id, data, ip, agent, stamp) VALUES (?, ?, ?, ?, ?) '
+                . 'ON DUPLICATE KEY UPDATE data = IF(stamp < ?, VALUES(data), data), ip = IF(stamp < ?, VALUES(ip), ip), '
+                . 'agent = IF(stamp < ?, VALUES(agent), agent), stamp = VALUES(stamp)',
+                $this->callback(static fn(array $params): bool => array_slice($params, 0, 2) === ['sid', 'payload']
+                    && count($params) === 8
+                    && abs($params[5] - $cutoff) <= 1
+                    && $params[5] === $params[6]
+                    && $params[6] === $params[7]),
+            )
+            ->willReturn(0);
+
+        $session = new Session($db, advisory: false);
+        $session->open('', '');
+        $this->assertTrue($session->updateTimestamp('sid', 'payload'));
+    }
+
+    public function testDestroyThenReadOfNewIdCreatesNewRow(): void {
+        $session = new Session($this->db, advisory: false);
+        $session->write('old-id', 'user_id|i:42;');
+        $session->open('', '');
+        $this->assertSame('user_id|i:42;', $session->read('old-id'));
+
+        $this->assertTrue($session->destroy('old-id'));
+        $this->assertSame('', $session->read('new-id'));
+        $this->assertTrue($session->write('new-id', 'user_id|i:42;'));
+
+        $this->assertSame(
+            ['new-id' => 'user_id|i:42;'],
+            array_column($this->db->results('SELECT session_id, data FROM sessions'), 'data', 'session_id'),
+        );
+    }
+
+    public function testChangedWriteOfExistingSessionUpdatesRow(): void {
         $db = new Db(['dsn' => 'sqlite::memory:', 'log_queries' => true]);
         $db->pdo()->exec('CREATE TABLE sessions (session_id TEXT PRIMARY KEY, data TEXT, ip TEXT, agent TEXT, stamp INTEGER)');
 
@@ -343,7 +483,34 @@ class SessionTest extends TestCase {
         $log = $db->queryLog();
         $lastQuery = end($log);
         $this->assertIsArray($lastQuery);
-        $this->assertStringContainsString('INSERT', $lastQuery['sql'], 'Changed data should do full INSERT OR REPLACE');
+        $this->assertStringStartsWith('UPDATE sessions SET data = ', $lastQuery['sql'], 'Changed data of an existing session should UPDATE the row');
+        $this->assertSame('data|s:7:"changed";', $db->var('SELECT data FROM sessions WHERE session_id = ?', ['test-change']));
+    }
+
+    public function testMysqlZeroRowChangedWriteNeverInserts(): void {
+        foreach (['present' => 1, 'revoked' => null] as $label => $exists) {
+            $db = $this->getMockBuilder(Db::class)
+                ->disableOriginalConstructor()
+                ->onlyMethods(['driver', 'exec', 'var', 'row'])
+                ->getMock();
+            $db->method('driver')->willReturn('mysql');
+            $db->expects($this->once())
+                ->method('exec')
+                ->with(
+                    'UPDATE sessions SET data = ?, ip = ?, agent = ?, stamp = ? WHERE session_id = ?',
+                    $this->callback(static fn(array $params): bool => $params[0] === 'changed' && $params[4] === 'sid'),
+                )
+                ->willReturn(0);
+            $db->method('row')->willReturn(['data' => 'orig', 'stamp' => time()]);
+            $db->method('var')->willReturnCallback(
+                static fn(string $sql): mixed => $sql === 'SELECT 1 FROM sessions WHERE session_id = ?' ? $exists : null,
+            );
+
+            $session = new Session($db, advisory: false);
+            $session->open('', '');
+            $this->assertSame('orig', $session->read('sid'), $label);
+            $this->assertTrue($session->write('sid', 'changed'), $label);
+        }
     }
 
     public function testAdvisoryMysqlLockUsesDefaultAndConfiguredTimeout(): void {
@@ -559,7 +726,7 @@ class SessionTest extends TestCase {
         $db->expects($this->once())
             ->method('exec')
             ->with(
-                $this->stringContains('ON DUPLICATE KEY UPDATE'),
+                'UPDATE sessions SET data = ?, ip = ?, agent = ?, stamp = ? WHERE session_id = ?',
                 $this->anything(),
             )
             ->willReturn(1);

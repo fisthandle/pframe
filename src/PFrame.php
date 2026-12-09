@@ -3419,24 +3419,73 @@ namespace PFrame {
         }
 
         private function refreshTimestamp(string $id, string $data): bool {
+            if ($this->stampSessionId !== $id) {
+                $this->refreshOrCreate($id, $data);
+                return true;
+            }
+
             $now = time();
-            if ($this->stampSessionId === $id && $now - $this->stamp < $this->stampRefreshSeconds()) {
+            if ($now - $this->stamp < $this->stampRefreshSeconds()) {
                 return true;
             }
 
             $updated = $this->db->exec('UPDATE sessions SET stamp = ? WHERE session_id = ?', [$now, $id]);
-            $missing = $updated === 0
-                && $this->db->var('SELECT 1 FROM sessions WHERE session_id = ?', [$id]) === null;
-            if ($missing) {
-                $this->persist($id, $data);
-            } else {
-                $this->initialData = $data;
-                $this->initialDataLoaded = true;
-                $this->stampSessionId = $id;
-                $this->stamp = $now;
+            if ($updated === 0 && $this->rowMissing($id)) {
+                return true;
             }
+            $this->rememberRow($id, $data, $now);
 
             return true;
+        }
+
+        /**
+         * Niezmienione dane bez trafionego read() (nowe ID, wiersz przeterminowany przy odczycie albo wywołanie bez read()):
+         * aktywny wiersz dostaje sam stamp, przeterminowany jest zastępowany, a brakujący powstaje.
+         */
+        private function refreshOrCreate(string $id, string $data): void {
+            [$ip, $agent] = $this->clientMetadata();
+            $stamp = time();
+            $cutoff = $this->sessionCutoff();
+            // Aktualność wiersza ocenia sama instrukcja, bo mógł zostać odświeżony już po read().
+            // MySQL przypisuje od lewej, więc stamp jest ostatni: warunki pozostałych kolumn czytają stary.
+            $onConflict = $this->db->driver() === 'sqlite'
+                ? 'ON CONFLICT(session_id) DO UPDATE SET '
+                    . 'data = CASE WHEN sessions.stamp < ? THEN excluded.data ELSE sessions.data END, '
+                    . 'ip = CASE WHEN sessions.stamp < ? THEN excluded.ip ELSE sessions.ip END, '
+                    . 'agent = CASE WHEN sessions.stamp < ? THEN excluded.agent ELSE sessions.agent END, '
+                    . 'stamp = excluded.stamp'
+                : 'ON DUPLICATE KEY UPDATE '
+                    . 'data = IF(stamp < ?, VALUES(data), data), '
+                    . 'ip = IF(stamp < ?, VALUES(ip), ip), '
+                    . 'agent = IF(stamp < ?, VALUES(agent), agent), '
+                    . 'stamp = VALUES(stamp)';
+            $this->db->exec(
+                'INSERT INTO sessions (session_id, data, ip, agent, stamp) VALUES (?, ?, ?, ?, ?) ' . $onConflict,
+                [$id, $data, $ip, $agent, $stamp, $cutoff, $cutoff, $cutoff],
+            );
+            $this->rememberRow($id, $data, $stamp);
+        }
+
+        private function rowMissing(string $id): bool {
+            return $this->db->var('SELECT 1 FROM sessions WHERE session_id = ?', [$id]) === null;
+        }
+
+        private function rememberRow(string $id, string $data, int $stamp): void {
+            $this->initialData = $data;
+            $this->initialDataLoaded = true;
+            $this->stampSessionId = $id;
+            $this->stamp = $stamp;
+        }
+
+        /** @return array{string, string} IP i User-Agent żądania przycięte do rozmiaru kolumn */
+        private function clientMetadata(): array {
+            $ip = $_SERVER['REMOTE_ADDR'] ?? '';
+            $agent = $_SERVER['HTTP_USER_AGENT'] ?? '';
+
+            return [
+                substr(is_string($ip) ? $ip : '', 0, 45),
+                mb_substr(mb_scrub(is_string($agent) ? $agent : '', 'UTF-8'), 0, 5000),
+            ];
         }
 
         private function sessionLifetime(): int {
@@ -3452,13 +3501,19 @@ namespace PFrame {
         }
 
         private function persist(string $id, string $data): void {
-            $ipValue = $_SERVER['REMOTE_ADDR'] ?? '';
-            $agentValue = $_SERVER['HTTP_USER_AGENT'] ?? '';
-            $ip = substr(is_string($ipValue) ? $ipValue : '', 0, 45);
-            $agent = mb_substr(mb_scrub(is_string($agentValue) ? $agentValue : '', 'UTF-8'), 0, 5000);
+            [$ip, $agent] = $this->clientMetadata();
             $stamp = time();
 
-            if ($this->db->driver() === 'sqlite') {
+            if ($this->stampSessionId === $id) {
+                // Wiersz istniał przy read(); jego brak teraz to unieważnienie sesji (np. „wyloguj wszędzie”), nie odtwarzaj go.
+                $updated = $this->db->exec(
+                    'UPDATE sessions SET data = ?, ip = ?, agent = ?, stamp = ? WHERE session_id = ?',
+                    [$data, $ip, $agent, $stamp, $id],
+                );
+                if ($updated === 0 && $this->rowMissing($id)) {
+                    return;
+                }
+            } elseif ($this->db->driver() === 'sqlite') {
                 $this->db->exec(
                     'INSERT OR REPLACE INTO sessions (session_id, data, ip, agent, stamp) VALUES (?, ?, ?, ?, ?)',
                     [$id, $data, $ip, $agent, $stamp],
@@ -3471,10 +3526,7 @@ namespace PFrame {
                 );
             }
 
-            $this->initialData = $data;
-            $this->initialDataLoaded = true;
-            $this->stampSessionId = $id;
-            $this->stamp = $stamp;
+            $this->rememberRow($id, $data, $stamp);
         }
 
         private function sessionLabel(string $id): string {
