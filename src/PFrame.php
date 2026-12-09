@@ -223,7 +223,7 @@ namespace PFrame {
          * @return list<string>
          */
         private static function resolveHostname(string $host): array {
-            if (!preg_match('/^[A-Za-z0-9_.-]+$/', $host)) {
+            if (!preg_match('/^[A-Za-z0-9_.-]+$/D', $host)) {
                 return [];
             }
 
@@ -673,7 +673,7 @@ namespace PFrame {
         public function requestId(): string {
             if ($this->requestId === null) {
                 $incoming = $_SERVER['HTTP_X_REQUEST_ID'] ?? null;
-                $this->requestId = is_string($incoming) && preg_match('/^[A-Za-z0-9._-]{8,64}$/', $incoming) === 1
+                $this->requestId = is_string($incoming) && preg_match('/^[A-Za-z0-9._-]{8,64}$/D', $incoming) === 1
                     ? $incoming
                     : bin2hex(random_bytes(8));
             }
@@ -1608,7 +1608,7 @@ namespace PFrame {
             }
             $regex = '';
             foreach ($parts as $part) {
-                if (preg_match('/^\{(\w+)\}$/', $part, $matches)) {
+                if (preg_match('/^\{(\w+)\}$/D', $part, $matches)) {
                     $paramNames[] = $matches[1];
                     $regex .= '([^/]+)';
                     continue;
@@ -1621,7 +1621,7 @@ namespace PFrame {
                 $regex .= preg_quote($part, '#');
             }
 
-            return ['regex' => '#^' . $regex . '/?$#ui', 'paramNames' => $paramNames];
+            return ['regex' => '#^' . $regex . '/?$#uiD', 'paramNames' => $paramNames];
         }
 
         /**
@@ -4049,8 +4049,8 @@ namespace PFrame {
         public const FILE = 'events.jsonl';
         public const VERSION = 1;
         public const SENSITIVE_KEY = '/(^|_)(pass|password|passwd|haslo|pesel|phone|telefon|token|tokens|secret|csrf|cookie|session|authorization|auth|hash|sig|signature|kod|apikey)($|_)|(^|_)(api|private|secret|access)_key$|^(code|code_verifier|key|state|ru|w|t|h)$/';
-        private const SLUG = '/^[a-z0-9]+(?:-[a-z0-9]+){2,}$/i';
-        private const DATE = '/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/';
+        private const SLUG = '/^[a-z0-9]+(?:-[a-z0-9]+){2,}$/iD';
+        private const DATE = '/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/D';
         public const FREE_TEXT_PARAMS = ['q', 'query', 'search', 'szukaj', 'text', 'msg', 'message', 'to', 'from', 'p', 'u', 'email', 'tel', 'return_to'];
         private const TOKEN = '/(?=[\w+=-]*\d)(?=[\w+=-]*[A-Za-z])[\w+=-]{16,}/';
         private const MAX_STRING = 200;
@@ -4445,13 +4445,13 @@ namespace PFrame {
 
         /** @param array<string, mixed> $line */
         public static function concerns(array $line, string $actor): bool {
-            $ctx = self::ctx($line);
-            $shared = $ctx['actors'] ?? null;
-            return ($line['actor'] ?? '') === $actor
-                || ($line['actor_start'] ?? '') === $actor
-                || ($line['subject'] ?? '') === $actor
-                || ($ctx['user'] ?? '') === $actor
-                || (is_array($shared) && isset($shared[$actor]));
+            $shared = self::ctx($line)['actors'] ?? null;
+            return self::namesActor($line, $actor) || (is_array($shared) && isset($shared[$actor]));
+        }
+
+        /** @param array<string, mixed> $line */
+        private static function namesActor(array $line, string $actor): bool {
+            return in_array($actor, [$line['actor'] ?? '', $line['actor_start'] ?? '', $line['subject'] ?? '', self::ctx($line)['user'] ?? ''], true);
         }
 
         /**
@@ -4663,7 +4663,7 @@ namespace PFrame {
             $deleted = $compressed = $forgotten = 0;
             try {
                 [$forget, $keep, $entries] = self::pendingForgets($dir, $today);
-                foreach (glob($dir . '*_' . self::FILE . '*') ?: [] as $path) {
+                foreach (self::dayFiles($dir) as $path) {
                     $day = substr(basename($path), 0, 8);
                     if ($day >= $today || str_ends_with($path, '.tmp')) {
                         continue;
@@ -4676,9 +4676,13 @@ namespace PFrame {
                         continue;
                     }
                     $plain = !str_ends_with($path, '.gz');
-                    if ($plain || ($forget !== [] && self::mentions($path, $forget))) {
-                        $forgotten += self::rewrite($path, $plain ? $path . '.gz' : $path, $forget);
-                        $compressed += (int) $plain;
+                    if ($plain) {
+                        // Archiwum dnia mogło już powstać (późny dopis, nieudane unlink): scal, nie nadpisuj.
+                        $sources = is_file($path . '.gz') ? [$path . '.gz', $path] : [$path];
+                        $forgotten += self::rewrite($sources, $path . '.gz', $forget);
+                        $compressed++;
+                    } elseif ($forget !== [] && self::mentions($path, $forget)) {
+                        $forgotten += self::rewrite([$path], $path, $forget);
                     }
                 }
             } catch (\Throwable $e) {
@@ -4816,7 +4820,7 @@ namespace PFrame {
         }
 
         private static function isIdentifier(string $key, string $value): bool {
-            return preg_match('/(^id|_id|[a-z]Id)$/', $key) === 1 && preg_match('/^[\w.-]{1,64}$/', $value) === 1;
+            return preg_match('/(^id|_id|[a-z]Id)$/D', $key) === 1 && preg_match('/^[\w.-]{1,64}$/D', $value) === 1;
         }
 
         /**
@@ -4942,11 +4946,16 @@ namespace PFrame {
             }
             self::shareWithNonRoot($marker);
             $cutoff = date('Ymd', (int) strtotime($today . ' -' . self::retentionDays() . ' days'));
-            foreach (glob($dir . '*_' . self::FILE . '*') ?: [] as $path) {
+            foreach (self::dayFiles($dir) as $path) {
                 if (substr(basename($path), 0, 8) < $cutoff) {
                     @unlink($path);
                 }
             }
+        }
+
+        /** @return list<string> pliki dziennika z prefiksem daty YYYYMMDD */
+        private static function dayFiles(string $dir): array {
+            return glob($dir . str_repeat('[0-9]', 8) . '_' . self::FILE . '*') ?: [];
         }
 
         /** @param list<string> $actors */
@@ -4961,60 +4970,91 @@ namespace PFrame {
             return false;
         }
 
-        /** @param list<string> $actors */
-        private static function rewrite(string $source, string $target, array $actors): int {
-            $in = @gzopen($source, 'r');
-            $tmp = $target . '.tmp';
+        /**
+         * @param list<string> $sources
+         * @param list<string> $actors
+         */
+        private static function rewrite(array $sources, string $target, array $actors): int {
+            $tmp = $target . '.' . bin2hex(random_bytes(8)) . '.tmp';
             $out = @gzopen($tmp, 'w6');
-            if ($in === false || $out === false) {
-                throw new \RuntimeException('Cannot rewrite events file ' . basename($source));
-            }
-            $removed = 0;
-            $written = 0;
-            try {
-                while (($raw = gzgets($in)) !== false) {
-                    $line = $actors === [] ? null : json_decode($raw, true);
-                    if (is_array($line)) {
-                        [$line, $changed] = self::forgetIn(self::stringKeys($line), $actors);
-                        if ($changed) {
-                            $removed++;
-                            if ($line === null) {
-                                continue;
-                            }
-                            $raw = json_encode($line, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
-                        }
-                    }
-                    if (gzwrite($out, $raw) !== strlen($raw)) {
-                        throw new \RuntimeException('Cannot write events file ' . basename($tmp));
-                    }
-                    $written++;
-                }
-            } finally {
-                gzclose($in);
-                $closed = gzclose($out);
-            }
-            if (!$closed || iterator_count(self::rawLines($tmp)) !== $written) {
+            if ($out === false) {
                 @unlink($tmp);
-                throw new \RuntimeException('Events archive verification failed for ' . basename($source));
+                throw new \RuntimeException('Cannot rewrite events file ' . basename($target));
             }
-            if (!rename($tmp, $target)) {
-                throw new \RuntimeException('Cannot replace events file ' . basename($target));
+            $removed = $written = 0;
+            try {
+                foreach ($sources as $source) {
+                    [$lines, $dropped] = self::copyLines($source, $out, $actors);
+                    $written += $lines;
+                    $removed += $dropped;
+                }
+                $closed = gzclose($out);
+                $out = null;
+                if (!$closed || iterator_count(self::rawLines($tmp)) !== $written) {
+                    throw new \RuntimeException('Events archive verification failed for ' . basename($target));
+                }
+                if (!@rename($tmp, $target)) {
+                    throw new \RuntimeException('Cannot replace events file ' . basename($target));
+                }
+            } catch (\Throwable $e) {
+                if ($out !== null) {
+                    gzclose($out);
+                }
+                @unlink($tmp);
+                throw $e;
             }
-            if ($source !== $target) {
-                unlink($source);
+            foreach ($sources as $source) {
+                if ($source !== $target && !@unlink($source) && file_exists($source)) {
+                    throw new \RuntimeException('Cannot delete compressed events file ' . basename($source));
+                }
             }
             return $removed;
         }
 
+        /**
+         * @param resource $out
+         * @param list<string> $actors
+         * @return array{int, int} [zapisane linie, linie zmienione albo usunięte]
+         */
+        private static function copyLines(string $source, $out, array $actors): array {
+            $written = $removed = 0;
+            foreach (self::rawLines($source) as $raw) {
+                $line = $actors === [] ? null : json_decode($raw, true);
+                if (is_array($line)) {
+                    [$line, $changed] = self::forgetIn(self::stringKeys($line), $actors);
+                    if ($changed) {
+                        $removed++;
+                        if ($line === null) {
+                            continue;
+                        }
+                        $raw = json_encode($line, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+                    }
+                }
+                // Ostatnia linia bez separatora nie może skleić się z następnym źródłem.
+                if (!str_ends_with($raw, "\n")) {
+                    $raw .= "\n";
+                }
+                if (gzwrite($out, $raw) !== strlen($raw)) {
+                    throw new \RuntimeException('Cannot write events file ' . basename($source));
+                }
+                $written++;
+            }
+            return [$written, $removed];
+        }
+
         /** @return \Generator<int, string> */
         private static function rawLines(string $path): \Generator {
-            $handle = gzopen($path, 'r');
+            $handle = is_file($path) ? @gzopen($path, 'r') : false;
             if ($handle === false) {
-                return;
+                throw new \RuntimeException('Cannot open events file ' . basename($path));
             }
             try {
                 while (($raw = gzgets($handle)) !== false) {
                     yield $raw;
+                }
+                // gzgets() zwraca false zarówno na końcu pliku, jak i przy błędzie zlib.
+                if (gzread($handle, 1) !== '') {
+                    throw new \RuntimeException('Cannot read events file ' . basename($path));
                 }
             } finally {
                 gzclose($handle);
@@ -5027,26 +5067,26 @@ namespace PFrame {
          * @return array{array<string, mixed>|null, bool}
          */
         private static function forgetIn(array $line, array $actors): array {
+            foreach ($actors as $actor) {
+                if (self::namesActor($line, $actor)) {
+                    return [null, true];
+                }
+            }
             $ctx = self::ctx($line);
             $shared = $ctx['actors'] ?? null;
-            if (is_array($shared)) {
-                $left = array_diff_key($shared, array_flip($actors));
-                if ($left === $shared) {
-                    return [$line, false];
-                }
-                if ($left === []) {
-                    return [null, true];
-                }
-                $ctx['actors'] = $left;
-                $line['ctx'] = $ctx;
-                return [$line, true];
+            if (!is_array($shared)) {
+                return [$line, false];
             }
-            foreach ($actors as $actor) {
-                if (self::concerns($line, $actor)) {
-                    return [null, true];
-                }
+            $left = array_diff_key($shared, array_flip($actors));
+            if ($left === $shared) {
+                return [$line, false];
             }
-            return [$line, false];
+            if ($left === []) {
+                return [null, true];
+            }
+            $ctx['actors'] = $left;
+            $line['ctx'] = $ctx;
+            return [$line, true];
         }
 
         /** @return array{list<string>, list<string>, list<string>} */
@@ -5083,7 +5123,7 @@ namespace PFrame {
         }
 
         public static function postcode(string $value): bool {
-            return (bool) preg_match('/^[0-9]{2}-[0-9]{3}$/', $value);
+            return (bool) preg_match('/^[0-9]{2}-[0-9]{3}$/D', $value);
         }
 
         public static function length(string $value, int $min, int $max): ?string {
@@ -5117,7 +5157,7 @@ namespace PFrame {
             if (mb_strlen($value) > $maxLength) {
                 return 'Slug max ' . $maxLength . ' znaków';
             }
-            if (!preg_match('/^[a-z0-9-]+$/', $value)) {
+            if (!preg_match('/^[a-z0-9-]+$/D', $value)) {
                 return 'Slug: tylko małe litery, cyfry i myślniki';
             }
             return null;

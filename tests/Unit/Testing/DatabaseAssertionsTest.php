@@ -93,4 +93,9 @@ class DatabaseAssertionsTest extends TestCase {
         $this->expectException(\InvalidArgumentException::class);
         $this->assertDatabaseHas('users', ['name = ? OR 1=1' => 'Joe']);
     }
+
+    public function testIdentifierWithTrailingNewlineThrows(): void {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->assertDatabaseHas("users\n", ['name' => 'Joe']);
+    }
 }

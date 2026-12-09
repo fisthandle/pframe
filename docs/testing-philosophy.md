@@ -20,6 +20,8 @@ niedopasowanego przekierowania. Test przekierowania sprawdza też oryginalny adr
 
 Testy transakcji Events używają dwóch połączeń SQLite i sprawdzają plik dziennika przed
 commitem i po nim, po rollbacku oraz po wznowieniu zewnętrznego kontekstu `Events::resume()`.
+Testy utrzymania dziennika porównują odczytane wiersze archiwum po scaleniu lub usunięciu
+aktora oraz sprawdzają stan plików po nieudanej podmianie.
 
 ## Struktura testów u konsumenta
 

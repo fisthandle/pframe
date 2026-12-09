@@ -183,14 +183,18 @@ class EventsTest extends TestCase {
         $this->assertSame(200, $response->status);
     }
 
-    public function testArchiveIsReplacedOnlyAfterVerification(): void {
+    public function testUnreadableArchiveIsPreservedWithItsPlainSource(): void {
         $this->app();
+        $archive = $this->dir . '20261026_events.jsonl.gz';
+        $corrupt = gzencode("{\"request_id\":\"archived\"}\n");
+        $corrupt[-8] = ~$corrupt[-8]; // Uszkodzona suma kontrolna gzip.
+        file_put_contents($archive, $corrupt);
         file_put_contents($this->dir . '20261026_events.jsonl', "{\"request_id\":\"a\"}\n");
-        mkdir($this->dir . '20261026_events.jsonl.gz.tmp');
 
         $this->assertSame('failed=RuntimeException', Events::maintain('20261027', $this->dir));
-        $this->assertFileExists($this->dir . '20261026_events.jsonl');
-        $this->assertFileDoesNotExist($this->dir . '20261026_events.jsonl.gz');
+        $this->assertSame("{\"request_id\":\"a\"}\n", file_get_contents($this->dir . '20261026_events.jsonl'));
+        $this->assertSame($corrupt, file_get_contents($archive));
+        $this->assertSame([], glob($this->dir . '*.tmp'));
     }
 
     public function testRawSavepointsMultipleConnectionsAndReturningAreTracked(): void {
@@ -349,6 +353,17 @@ class EventsTest extends TestCase {
         $app->get('/events', EventsCtrl::class, 'hello');
         $app->handle(new Request(method: 'GET', path: '/events', query: ['from' => '2026-10-01', 'to' => '2026-10-31', 'q' => '2026']));
         $this->assertSame(['from' => '2026-10-01', 'to' => '2026-10-31', 'q' => '[x]'], $this->lines()[0]['ctx']['query']);
+    }
+
+    public function testTrailingNewlineDisablesIdentifierAndDateExemptions(): void {
+        $this->assertSame(
+            ['user_id' => '42', 'id' => '7', "other_id\n" => '[num]'],
+            Events::redact(['user_id' => "42\n", 'id' => '7', "other_id\n" => '123456789']),
+        );
+        $app = $this->app();
+        $app->get('/events', EventsCtrl::class, 'hello');
+        $app->handle(new Request(method: 'GET', path: '/events', query: ['from' => "2026-10-01\n", 'item_id' => "5\n"]));
+        $this->assertSame(['from' => '[x]', 'item_id' => '5'], $this->lines()[0]['ctx']['query']);
     }
 
     public function testRollbackToOuterNamedSavepointDropsNestedWrites(): void {
@@ -583,6 +598,71 @@ class EventsTest extends TestCase {
         $this->assertSame(['user:77' => 5], $kept[0]['ctx']['actors']);
         $this->assertSame(['20261025_events.jsonl.gz', '20261026_events.jsonl.gz', '20261027_events.jsonl'], array_map('basename', glob($this->dir . '*_events.jsonl*') ?: []));
         $this->assertSame("user:99|20261027\n", file_get_contents($this->dir . 'events_forget.pending'));
+    }
+
+    public function testMaintainMergesPlainFileIntoExistingArchiveAndSkipsNonDateFiles(): void {
+        $this->app()->setConfig('events.retention_days', 90);
+        file_put_contents($this->dir . '20261020_events.jsonl.gz', gzencode('{"request_id":"from_gz_1"}' . "\n" . '{"request_id":"from_gz_2"}'));
+        file_put_contents($this->dir . '20261020_events.jsonl', '{"request_id":"from_plain"}' . "\n");
+        file_put_contents($this->dir . '20261020_events.jsonl.gz.tmp', 'separate');
+        file_put_contents($this->dir . '-old_events.jsonl', 'keep');
+        file_put_contents($this->dir . 'backup_events.jsonl', 'keep');
+
+        $this->assertSame('deleted=0 compressed=1 forgotten_lines=0 forget_pending=0', Events::maintain('20261027', $this->dir));
+
+        $kept = iterator_to_array(Events::lines([$this->dir . '20261020_events.jsonl.gz']), false);
+        $this->assertSame(['from_gz_1', 'from_gz_2', 'from_plain'], array_column($kept, 'request_id'));
+        $this->assertFileDoesNotExist($this->dir . '20261020_events.jsonl');
+        $this->assertSame([$this->dir . '20261020_events.jsonl.gz.tmp'], glob($this->dir . '*.tmp'));
+        $this->assertSame('separate', file_get_contents($this->dir . '20261020_events.jsonl.gz.tmp'));
+        $this->assertSame('keep', file_get_contents($this->dir . '-old_events.jsonl'));
+        $this->assertSame('keep', file_get_contents($this->dir . 'backup_events.jsonl'));
+    }
+
+    public function testDailyPruneSkipsFilesWithoutDatePrefix(): void {
+        $this->app()->setConfig('events.retention_days', 90);
+        file_put_contents($this->dir . '20200101_events.jsonl', '{}' . "\n");
+        file_put_contents($this->dir . '-old_events.jsonl', 'keep');
+        $prunedDay = new \ReflectionProperty(Events::class, 'prunedDay');
+        $previous = $prunedDay->getValue();
+        $prunedDay->setValue(null, null);
+        try {
+            Events::startRun('cli:test', 'r1');
+            Events::record('auth', 'login');
+        } finally {
+            $prunedDay->setValue(null, $previous);
+        }
+
+        $this->assertFileDoesNotExist($this->dir . '20200101_events.jsonl');
+        $this->assertSame('keep', file_get_contents($this->dir . '-old_events.jsonl'));
+    }
+
+    public function testFailedArchiveReplaceLeavesNoTemporaryFile(): void {
+        $this->app();
+        mkdir($this->dir . '20261020_events.jsonl.gz');
+        file_put_contents($this->dir . '20261020_events.jsonl', '{"request_id":"a"}' . "\n");
+
+        $this->assertSame('failed=RuntimeException', Events::maintain('20261027', $this->dir));
+        $this->assertSame('{"request_id":"a"}' . "\n", file_get_contents($this->dir . '20261020_events.jsonl'));
+        $this->assertSame([], glob($this->dir . '*.tmp') ?: []);
+    }
+
+    public function testForgetDropsLinesNamingTheActorEvenWithSharedActors(): void {
+        $this->app();
+        $put = fn(string $name, array $rows) => file_put_contents($this->dir . $name, gzencode(implode('', array_map(static fn(array $row): string => json_encode($row) . "\n", $rows))));
+        $put('20261025_events.jsonl.gz', [
+            ['request_id' => 'actor', 'actor' => 'user:42', 'ctx' => ['actors' => ['user:99' => 1]]],
+            ['request_id' => 'both', 'actor' => 'user:42', 'ctx' => ['actors' => ['user:42' => 1, 'user:99' => 2]]],
+            ['request_id' => 'user', 'ctx' => ['user' => 'user:42', 'actors' => ['user:99' => 1]]],
+            ['request_id' => 'other', 'actor' => 'user:99', 'ctx' => ['actors' => ['user:42' => 1, 'user:99' => 2]]],
+        ]);
+        file_put_contents($this->dir . 'events_forget.pending', "user:42|20261026\n");
+
+        $this->assertSame('deleted=0 compressed=0 forgotten_lines=4 forget_pending=0', Events::maintain('20261027', $this->dir));
+
+        $kept = iterator_to_array(Events::lines([$this->dir . '20261025_events.jsonl.gz']), false);
+        $this->assertSame(['other'], array_column($kept, 'request_id'));
+        $this->assertSame(['user:99' => 2], $kept[0]['ctx']['actors']);
     }
 }
 

@@ -21,6 +21,7 @@ class ValidatorTest extends TestCase {
     public function testPostcode(): void {
         $this->assertTrue(Validator::postcode('30-002'));
         $this->assertFalse(Validator::postcode('3002'));
+        $this->assertFalse(Validator::postcode("30-002\n"));
     }
 
     public function testLength(): void {
@@ -50,6 +51,7 @@ class ValidatorTest extends TestCase {
         $this->assertNull(Validator::slug('valid-slug'));
         $this->assertNotNull(Validator::slug('Invalid'));
         $this->assertNotNull(Validator::slug(str_repeat('a', 101)));
+        $this->assertNotNull(Validator::slug("ok-slug\n"));
     }
 
     public function testValidateMap(): void {

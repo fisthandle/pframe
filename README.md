@@ -350,6 +350,10 @@ connection has no active transaction tracked by Events, the event is written imm
 Omitting `db` retains the last connection that began a tracked transaction in the current run.
 `Events::resume($previous)` restores that choice when returning from a nested run.
 
+`Events::maintain()` merges closed-day JSONL files into any existing archives for those dates.
+Retention applies to journal files with an eight-digit date prefix. When forgetting an actor,
+maintenance removes entries that name the actor directly and trims the actor from shared counters.
+
 ### Error Handling Pipeline
 
 `App` has a built-in 4-stage error pipeline:

@@ -82,7 +82,7 @@ trait DatabaseAssertions {
         $parts = explode('.', $identifier);
         $quoted = [];
         foreach ($parts as $part) {
-            if ($part === '' || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $part)) {
+            if ($part === '' || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $part)) {
                 throw new \InvalidArgumentException('Invalid SQL identifier: ' . $identifier);
             }
             $quoted[] = '`' . $part . '`';

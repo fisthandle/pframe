@@ -164,7 +164,7 @@ class PerformanceTest extends TestCase {
             $performance = new Performance();
             $this->assertSame('edge-Req_1.abc', $performance->requestId());
 
-            foreach (['short', str_repeat('a', 65), 'bad id with spaces', "abc\ndefgh"] as $invalid) {
+            foreach (['short', str_repeat('a', 65), 'bad id with spaces', "abc\ndefgh", "abcdefgh1234\n"] as $invalid) {
                 $_SERVER['HTTP_X_REQUEST_ID'] = $invalid;
                 $performance->resetRequestState();
                 $this->assertMatchesRegularExpression('/^[0-9a-f]{16}$/', $performance->requestId());

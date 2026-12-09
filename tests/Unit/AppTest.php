@@ -144,6 +144,14 @@ class AppTest extends TestCase {
         $this->assertSame(404, $response->status);
     }
 
+    public function testDynamicRouteDoesNotMatchTrailingNewline(): void {
+        $app = new App();
+        $app->get('/a/{id}/edit', HelloStub::class, 'index');
+
+        $this->assertSame(200, $app->handle(new Request(method: 'GET', path: '/a/5/edit'))->status);
+        $this->assertSame(404, $app->handle(new Request(method: 'GET', path: "/a/5/edit\n"))->status);
+    }
+
     public function testGlobalMiddleware(): void {
         $app = new App();
         $app->addMiddleware(function (Request $req, callable $next): Response {

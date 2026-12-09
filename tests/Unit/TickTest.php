@@ -343,23 +343,21 @@ class TickTest extends TestCase {
         $counter = 0;
 
         $tick->task('throttled')
-            ->every(1)
+            ->every(0)
             ->run(function() use (&$counter) { $counter++; });
 
-        // First dispatch with forceRun bypasses global throttle
-        $tick->dispatch(forceRun: true);
+        $tick->dispatch();
         self::assertSame(1, $counter);
 
-        // Without forceRun, global throttle (30s) should skip
-        // We need a fresh Tick instance to not have stale state
         $tick2 = new Tick($this->cacheDir);
         $tick2->task('throttled')
-            ->every(1)
+            ->every(0)
             ->run(function() use (&$counter) { $counter++; });
 
-        $tick2->dispatch(); // no forceRun — global throttle active
-        // Should still be 1 because global throttle blocks re-evaluation
+        self::assertSame([], $tick2->dispatch());
         self::assertSame(1, $counter);
+        $tick2->dispatch(forceRun: true);
+        self::assertSame(2, $counter);
     }
 
     public function testCustomThrottleConstructorArg(): void {
