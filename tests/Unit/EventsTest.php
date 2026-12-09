@@ -220,12 +220,12 @@ class EventsTest extends TestCase {
 
     public function testFreeTextAndPhoneParametersAreMasked(): void {
         $app = $this->app();
-        $app->setConfig('events.mask_params', ['nick']);
+        $app->setConfig('events.mask_params', ['nick', 'arrival']);
         $app->get('/search', EventsCtrl::class, 'hello');
 
-        $app->handle(new Request(method: 'GET', path: '/search', query: ['q' => 'zzprobemarker', 'to' => '601234567', 'nick' => 'jan', 'page' => '2', 'n' => '+48 601 234 567']));
+        $app->handle(new Request(method: 'GET', path: '/search', query: ['q' => 'zzprobemarker', 'to' => '601234567', 'nick' => 'jan', 'page' => '2', 'n' => '+48 601 234 567', 'arrival' => '2026-10-27']));
 
-        $this->assertSame(['q' => '[x]', 'to' => '[x]', 'nick' => '[x]', 'page' => '2', 'n' => '[num]'], $this->lines()[0]['ctx']['query']);
+        $this->assertSame(['q' => '[x]', 'to' => '[x]', 'nick' => '[x]', 'page' => '2', 'n' => '[num]', 'arrival' => '[x]'], $this->lines()[0]['ctx']['query']);
     }
 
     public function testConfigureEnablesProcessesWithoutAppAndChildrenInheritRunId(): void {
@@ -393,6 +393,16 @@ class EventsTest extends TestCase {
         $this->assertSame('/konto/{key}/{step}', $this->lines()[0]['ctx']['location']);
     }
 
+    public function testUnmatchedLocationMasksTheFirstSegment(): void {
+        $app = $this->app();
+        $app->get('/go', EventsCtrl::class, 'redirectToUnmatchedPath');
+
+        $response = $app->handle(new Request(method: 'GET', path: '/go'));
+
+        $this->assertSame('/sample123456789/details', $response->headers['Location']);
+        $this->assertSame('/[x]/…', $this->lines()[0]['ctx']['location']);
+    }
+
     public function testForgetQueueKeepsEntriesAddedForOpenDays(): void {
         $this->app();
         Events::queueForget('user:1', $this->dir);
@@ -527,6 +537,10 @@ class EventsCtrl {
 
     public function redirectToAccount(): Response {
         return Response::redirect('/konto/shortkey/1');
+    }
+
+    public function redirectToUnmatchedPath(): Response {
+        return Response::redirect('/sample123456789/details');
     }
 
     public function boom(): Response {
