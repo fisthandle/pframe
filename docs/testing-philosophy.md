@@ -15,8 +15,8 @@ opisuje sekcja „Tests” w `README.md`.
 CI uruchamia dokładnie `./bin/test ci`.
 
 Testy maskowania Events sprawdzają zapisane zdarzenia. Obejmują daty w polach objętych
-`events.mask_params` i pierwszy segment niedopasowanego przekierowania. Test przekierowania
-sprawdza też oryginalny adres w nagłówku `Location`.
+`events.mask_params` z różną wielkością liter w konfiguracji i w żądaniu oraz pierwszy segment
+niedopasowanego przekierowania. Test przekierowania sprawdza też oryginalny adres w nagłówku `Location`.
 
 ## Struktura testów u konsumenta
 

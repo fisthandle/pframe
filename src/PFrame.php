@@ -4731,7 +4731,7 @@ namespace PFrame {
          */
         private static function safeParams(array $params): array {
             $maskParams = self::config('mask_params', []);
-            $maskParams = is_array($maskParams) ? $maskParams : [];
+            $maskParams = is_array($maskParams) ? array_map('strtolower', array_filter($maskParams, 'is_string')) : [];
             $maskAll = in_array('*', $maskParams, true);
             $out = [];
             foreach ($params as $key => $value) {

@@ -220,12 +220,18 @@ class EventsTest extends TestCase {
 
     public function testFreeTextAndPhoneParametersAreMasked(): void {
         $app = $this->app();
-        $app->setConfig('events.mask_params', ['nick', 'arrival']);
-        $app->get('/search', EventsCtrl::class, 'hello');
+        $app->setConfig('events.mask_params', ['nick', 'arrivalDate']);
+        $app->get('/search/{ArrivalDate}', EventsCtrl::class, 'hello');
 
-        $app->handle(new Request(method: 'GET', path: '/search', query: ['q' => 'zzprobemarker', 'to' => '601234567', 'nick' => 'jan', 'page' => '2', 'n' => '+48 601 234 567', 'arrival' => '2026-10-27']));
+        $app->handle(new Request(
+            method: 'GET',
+            path: '/search/2026-10-27',
+            query: ['q' => 'zzprobemarker', 'to' => '601234567', 'nick' => 'jan', 'page' => '2', 'n' => '+48 601 234 567', 'ArrivalDate' => '2026-10-27'],
+        ));
 
-        $this->assertSame(['q' => '[x]', 'to' => '[x]', 'nick' => '[x]', 'page' => '2', 'n' => '[num]', 'arrival' => '[x]'], $this->lines()[0]['ctx']['query']);
+        $context = $this->lines()[0]['ctx'];
+        $this->assertSame(['ArrivalDate' => '[x]'], $context['params']);
+        $this->assertSame(['q' => '[x]', 'to' => '[x]', 'nick' => '[x]', 'page' => '2', 'n' => '[num]', 'ArrivalDate' => '[x]'], $context['query']);
     }
 
     public function testConfigureEnablesProcessesWithoutAppAndChildrenInheritRunId(): void {
