@@ -4102,6 +4102,7 @@ namespace PFrame {
             self::$transactions = [];
             self::$savepoints = [];
             self::$pending = [];
+            self::$lastConnection = null;
             self::$rollbacks = 0;
             self::$emitted = 0;
         }
@@ -4192,9 +4193,9 @@ namespace PFrame {
             self::flushPolls();
         }
 
-        /** @return array{bool, string, string, float, int, array<string, array{rows: int, ids?: list<int>}>, array<int, list<array<string, array{rows: int, ids?: list<int>}>>>, int, array<int, list<string|null>>, array<int, list<list<array<string, mixed>>>>} */
+        /** @return array{bool, string, string, float, int, array<string, array{rows: int, ids?: list<int>}>, array<int, list<array<string, array{rows: int, ids?: list<int>}>>>, int, array<int, list<string|null>>, array<int, list<list<array<string, mixed>>>>, int|null} */
         public static function startRun(string $source, ?string $runId = null): array {
-            $previous = [self::$active, self::$source, self::$runId, self::$runStart, self::$emitted, self::$writes, self::$transactions, self::$rollbacks, self::$savepoints, self::$pending];
+            $previous = [self::$active, self::$source, self::$runId, self::$runStart, self::$emitted, self::$writes, self::$transactions, self::$rollbacks, self::$savepoints, self::$pending, self::$lastConnection];
             if (!self::enabled()) {
                 self::$active = false;
                 return $previous;
@@ -4203,9 +4204,10 @@ namespace PFrame {
             return $previous;
         }
 
-        /** @param array{bool, string, string, float, int, array<string, array{rows: int, ids?: list<int>}>, array<int, list<array<string, array{rows: int, ids?: list<int>}>>>, int, array<int, list<string|null>>, array<int, list<list<array<string, mixed>>>>} $previous */
+        /** @param array{bool, string, string, float, int, array<string, array{rows: int, ids?: list<int>}>, array<int, list<array<string, array{rows: int, ids?: list<int>}>>>, int, array<int, list<string|null>>, array<int, list<list<array<string, mixed>>>>, 10?: int|null} $previous */
         public static function resume(array $previous): void {
             [self::$active, self::$source, self::$runId, self::$runStart, self::$emitted, self::$writes, self::$transactions, self::$rollbacks, self::$savepoints, self::$pending] = $previous;
+            self::$lastConnection = $previous[10] ?? null;
         }
 
         /** @param array<string, mixed> $ctx */
@@ -4242,8 +4244,8 @@ namespace PFrame {
         }
 
         /** @param array<string, mixed> $ctx */
-        public static function recordOnCommit(string $category, string $action, array $ctx = [], ?string $subject = null, ?string $outcome = null): void {
-            $connection = self::$lastConnection;
+        public static function recordOnCommit(string $category, string $action, array $ctx = [], ?string $subject = null, ?string $outcome = null, ?Db $db = null): void {
+            $connection = $db === null ? self::$lastConnection : spl_object_id($db);
             if (!self::$active || $connection === null || (self::$transactions[$connection] ?? []) === []) {
                 self::record($category, $action, $ctx, $subject, $outcome);
                 return;
@@ -4707,6 +4709,7 @@ namespace PFrame {
             self::$transactions = [];
             self::$savepoints = [];
             self::$pending = [];
+            self::$lastConnection = null;
             self::$rollbacks = 0;
         }
 

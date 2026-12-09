@@ -484,6 +484,57 @@ class EventsTest extends TestCase {
         $this->assertSame(['outside', 'error', 'kept'], array_column($this->lines(), 'action'));
     }
 
+    public function testRecordOnCommitUsesTheSpecifiedConnection(): void {
+        $this->app();
+        $first = new Db(['dsn' => 'sqlite::memory:']);
+        $second = new Db(['dsn' => 'sqlite::memory:']);
+        Events::startRun('cli:test', 'r1');
+        $first->begin();
+
+        Events::recordOnCommit('entity', 'outside', db: $second);
+        $second->begin();
+        Events::recordOnCommit('entity', 'dropped', db: $first);
+        Events::recordOnCommit('entity', 'kept', db: $second);
+
+        $this->assertSame(['outside'], array_column($this->lines(), 'action'));
+        $second->commit();
+        $this->assertSame(['outside', 'kept'], array_column($this->lines(), 'action'));
+        $first->rollback();
+        $this->assertSame(['outside', 'kept'], array_column($this->lines(), 'action'));
+    }
+
+    public function testResumeRestoresTheImplicitCommitConnection(): void {
+        $this->app();
+        $outer = new Db(['dsn' => 'sqlite::memory:']);
+        $inner = new Db(['dsn' => 'sqlite::memory:']);
+        Events::startRun('worker:outer', 'outer');
+        $outer->begin();
+        Events::recordOnCommit('entity', 'queued_before');
+
+        $previous = Events::startRun('worker:inner', 'inner');
+        $inner->begin();
+        Events::recordOnCommit('entity', 'inner_event');
+        $inner->commit();
+        Events::resume($previous);
+        Events::recordOnCommit('entity', 'queued_after');
+
+        $this->assertSame(['inner_event'], array_column($this->lines(), 'action'));
+        $outer->commit();
+        $lines = $this->lines();
+        $this->assertSame(['inner_event', 'queued_before', 'queued_after'], array_column($lines, 'action'));
+        $this->assertSame(['inner', 'outer', 'outer'], array_column($lines, 'run_id'));
+    }
+
+    public function testResumeAcceptsASnapshotWithoutACommitConnection(): void {
+        $this->app();
+        Events::resume([true, 'cli:test', 'legacy', 0.0, 0, [], [], 0, [], []]);
+
+        Events::recordOnCommit('entity', 'outside');
+
+        $this->assertSame(['legacy'], array_column($this->lines(), 'run_id'));
+        $this->assertSame(['outside'], array_column($this->lines(), 'action'));
+    }
+
     public function testBeaconFromAnotherSessionIsNotAttachedToPage(): void {
         $rows = [
             ['ts' => '2026-10-27T09:01:00.000+01:00', 'source' => 'web', 'request_id' => 'pa', 'actor' => 'account:a', 'sid' => 's1', 'category' => 'http', 'action' => 'request'],

@@ -18,6 +18,9 @@ Testy maskowania Events sprawdzają zapisane zdarzenia. Obejmują daty w polach 
 `events.mask_params` z różną wielkością liter w konfiguracji i w żądaniu oraz pierwszy segment
 niedopasowanego przekierowania. Test przekierowania sprawdza też oryginalny adres w nagłówku `Location`.
 
+Testy transakcji Events używają dwóch połączeń SQLite i sprawdzają plik dziennika przed
+commitem i po nim, po rollbacku oraz po wznowieniu zewnętrznego kontekstu `Events::resume()`.
+
 ## Struktura testów u konsumenta
 
     tests/

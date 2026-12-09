@@ -344,6 +344,12 @@ including date values. Matching parameter names ignores ASCII letter case. For u
 redirect destinations, it records only the masked first path segment and an ellipsis if there are
 more segments. The response retains the original URL.
 
+`Events::recordOnCommit(..., db: $db)` waits for the specified connection's outermost commit.
+A rollback discards events queued in the rolled-back transaction or savepoint. When the specified
+connection has no active transaction tracked by Events, the event is written immediately.
+Omitting `db` retains the last connection that began a tracked transaction in the current run.
+`Events::resume($previous)` restores that choice when returning from a nested run.
+
 ### Error Handling Pipeline
 
 `App` has a built-in 4-stage error pipeline:
