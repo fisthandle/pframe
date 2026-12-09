@@ -1929,7 +1929,7 @@ namespace PFrame {
             $match = $this->matchRoute('GET', $path, false);
             if ($match === null) {
                 $segments = explode('/', trim($path, '/'));
-                return '/' . $segments[0] . (count($segments) > 1 ? '/…' : '');
+                return Events::safePath('/' . $segments[0]) . (count($segments) > 1 ? '/…' : '');
             }
             return $match['pattern'];
         }
@@ -4677,12 +4677,6 @@ namespace PFrame {
         }
 
         /** @return list<string> */
-        private static function freeTextParams(): array {
-            $extra = self::config('mask_params', []);
-            return array_merge(self::FREE_TEXT_PARAMS, is_array($extra) ? array_values(array_filter($extra, 'is_string')) : []);
-        }
-
-        /** @return list<string> */
         private static function ignoredTables(): array {
             $tables = self::config('ignore_tables', ['sessions']);
             return is_array($tables) ? array_values(array_filter($tables, 'is_string')) : ['sessions'];
@@ -4736,13 +4730,18 @@ namespace PFrame {
          * @return array<string, string>
          */
         private static function safeParams(array $params): array {
+            $maskParams = self::config('mask_params', []);
+            $maskParams = is_array($maskParams) ? array_map('strtolower', array_filter($maskParams, 'is_string')) : [];
+            $maskAll = in_array('*', $maskParams, true);
             $out = [];
             foreach ($params as $key => $value) {
                 $key = (string) $key;
-                $freeText = self::freeTextParams();
-                if (self::sensitiveKey($key) || in_array('*', $freeText, true) || (in_array(strtolower($key), $freeText, true) && !(is_string($value) && preg_match(self::DATE, $value) === 1))) {
+                $name = strtolower($key);
+                $isDate = is_string($value) && preg_match(self::DATE, $value) === 1;
+                if ($maskAll || self::sensitiveKey($key) || in_array($name, $maskParams, true)
+                    || (!$isDate && in_array($name, self::FREE_TEXT_PARAMS, true))) {
                     $out[$key] = '[x]';
-                } elseif (is_string($value) && (self::isIdentifier($key, $value) || preg_match(self::DATE, $value) === 1)) {
+                } elseif (is_string($value) && (self::isIdentifier($key, $value) || $isDate)) {
                     $out[$key] = $value;
                 } elseif (is_string($value) && preg_match('/^\+?\d[\d -]{7,16}\d$/', $value) === 1) {
                     $out[$key] = '[num]';

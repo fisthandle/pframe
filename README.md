@@ -338,6 +338,11 @@ responses retain status and headers without starting an SSE callback or reading 
 
 After login, retrieve the intended URL with `\PFrame\Session::pullIntendedUrl()` (returns stored path or default `/`, clears session key).
 
+The optional `Events` journal masks query and route parameters listed in `events.mask_params`,
+including date values. Matching parameter names ignores ASCII letter case. For unmatched local
+redirect destinations, it records only the masked first path segment and an ellipsis if there are
+more segments. The response retains the original URL.
+
 ### Error Handling Pipeline
 
 `App` has a built-in 4-stage error pipeline:
