@@ -305,7 +305,7 @@ $app->startSession();
 - **Locking**: with the MySQL driver, advisory locking uses one `GET_LOCK` call; other drivers use `flock` file locks. The optional `lockDir` constructor argument selects the directory for file locks.
 - **Fail-closed lock failure**: if the lock cannot be acquired, `write()`, `updateTimestamp()` and `destroy()` return `false`; the caller must handle the failed operation instead of treating it as successful. `read()` returns `false` on a lock error and throws `SessionLockException` on a lock timeout, so `session_start()` aborts without an empty session and without writing the stored row.
 - **Lock timeout response**: `App::startSession()` before `handle()` (front controller bootstrap, `runWorkerRequest(startSession: true)`) returns `false` and the next `handle()` responds `503 Service Unavailable` with `Retry-After: 3` before any middleware (so CSRF does not turn it into `403`). Called during `handle()` (e.g. reopening after `releaseSession()`), it throws `SessionLockException`; uncaught, it becomes the same `503`. HTML clients get the default error page with the message, AJAX or `Accept: application/json` clients get `{"success": false, "message": "..."}`, unless a custom error page handler returns its own response.
-- **Intended URL**: `Session::pullIntendedUrl(string $default = '/')` retrieves and clears the URL stored by `Middleware::auth()`
+- **Intended URL**: `Session::pullIntendedUrl(string $default = '/')` retrieves and clears the URL stored by `Middleware::auth()`; it returns `$default` for anything but a local path (`//`, `\` or control characters included)
 
 `Flash` stores identical type/text pairs only once and keeps its serialized message list within
 16 KiB, dropping the oldest messages first. A single message exceeding that budget is discarded.
@@ -313,7 +313,7 @@ $app->startSession();
 ## Security
 
 Built-in:
-- CSRF tokens with `hash_equals()` and HMAC nonces
+- CSRF tokens with `hash_equals()` and HMAC nonces (`Csrf::verifyNonce()` never creates the session secret)
 - Prepared statements everywhere (no string concatenation in SQL)
 - XSS protection via `h()` helper (`htmlspecialchars` with `ENT_QUOTES|ENT_HTML5`)
 - Security headers middleware (CSP, HSTS, X-Frame-Options, etc.)

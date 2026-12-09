@@ -3364,7 +3364,10 @@ namespace PFrame {
             $url = $_SESSION[self::INTENDED_URL_KEY] ?? null;
             unset($_SESSION[self::INTENDED_URL_KEY]);
 
-            if (!is_string($url) || $url === '' || !str_starts_with($url, '/') || str_starts_with($url, '//')) {
+            if (
+                !is_string($url) || !str_starts_with($url, '/') || str_starts_with($url, '//')
+                || str_contains($url, '\\') || preg_match('/[\x00-\x1F\x7F]/', $url) === 1
+            ) {
                 return $default;
             }
 
@@ -3674,11 +3677,12 @@ namespace PFrame {
         }
 
         public static function verifyNonce(string $action, ?string $token): bool {
-            if ($token === null || $token === '') {
+            $secret = $_SESSION[self::SECRET_KEY] ?? null;
+            if ($token === null || $token === '' || !is_string($secret) || $secret === '') {
                 return false;
             }
 
-            return hash_equals(self::nonce($action), $token);
+            return hash_equals(hash_hmac('sha256', $action, $secret), $token);
         }
 
         public static function hiddenInput(?string $action = null): string {

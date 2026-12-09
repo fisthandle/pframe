@@ -675,6 +675,30 @@ class SessionTest extends TestCase {
         $this->assertArrayNotHasKey(Session::INTENDED_URL_KEY, $_SESSION);
     }
 
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function unsafeIntendedUrlProvider(): array {
+        return [
+            'backslash host' => ['/\\evil.com'],
+            'backslash in path' => ['/foo\\bar'],
+            'crlf header injection' => ["/ok\r\nX-Bad: 1"],
+            'nul byte' => ["/ok\0"],
+            'delete char' => ["/ok\x7F"],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('unsafeIntendedUrlProvider')]
+    public function testPullIntendedUrlRejectsBackslashAndControlCharacters(string $stored): void {
+        $_SESSION[Session::INTENDED_URL_KEY] = $stored;
+
+        $url = Session::pullIntendedUrl('/safe');
+
+        $this->assertSame('/safe', $url);
+        $this->assertArrayNotHasKey(Session::INTENDED_URL_KEY, $_SESSION);
+        $this->assertSame('/safe', \PFrame\Response::redirect($url)->headers['Location']);
+    }
+
     public function testAdvisoryLockDbErrorFailsClosed(): void {
         $pdo = new \PDO('sqlite::memory:');
         $db = $this->getMockBuilder(Db::class)

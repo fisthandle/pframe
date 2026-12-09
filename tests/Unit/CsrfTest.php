@@ -66,6 +66,15 @@ class CsrfTest extends TestCase {
         $this->assertFalse(Csrf::verifyNonce('submit', null));
     }
 
+    public function testVerifyNonceWithoutSecretDoesNotWriteSession(): void {
+        $this->assertFalse(Csrf::verifyNonce('submit', 'invalid'));
+        $this->assertSame([], $_SESSION);
+
+        $_SESSION['_csrf_secret'] = '';
+        $this->assertFalse(Csrf::verifyNonce('submit', hash_hmac('sha256', 'submit', '')));
+        $this->assertSame(['_csrf_secret' => ''], $_SESSION);
+    }
+
     public function testHiddenInputActionUsesNonce(): void {
         $html = Csrf::hiddenInput('delete');
         $this->assertStringContainsString(Csrf::nonce('delete'), $html);
