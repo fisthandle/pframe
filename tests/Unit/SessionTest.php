@@ -346,7 +346,7 @@ class SessionTest extends TestCase {
         $this->assertStringContainsString('INSERT', $lastQuery['sql'], 'Changed data should do full INSERT OR REPLACE');
     }
 
-    public function testAdvisoryMysqlLockUsesConfiguredTimeout(): void {
+    public function testAdvisoryMysqlLockUsesDefaultAndConfiguredTimeout(): void {
         $pdo = new \PDO('sqlite::memory:');
         $queries = [];
         $db = $this->createStub(Db::class);
@@ -368,15 +368,18 @@ class SessionTest extends TestCase {
         );
         $db->method('row')->willReturn(['data' => 'payload', 'stamp' => time()]);
 
-        $session = new Session($db, advisory: true, lockTimeout: 5);
-        $session->open('', '');
-        $this->assertSame('payload', $session->read('sid-lock'));
-        $this->assertTrue($session->close());
+        $sessions = [
+            5 => new Session($db, advisory: true),
+            7 => new Session($db, advisory: true, lockTimeout: 7),
+        ];
+        foreach ($sessions as $timeout => $session) {
+            $queries = [];
+            $session->open('', '');
+            $this->assertSame('payload', $session->read('sid-lock'));
+            $this->assertTrue($session->close());
 
-        $first = $queries[0] ?? null;
-        $this->assertIsArray($first);
-        $this->assertSame('SELECT GET_LOCK(?, ?)', $first[0]);
-        $this->assertSame(['sess_' . substr(hash('sha256', 'sid-lock'), 0, 32), 5], $first[1]);
+            $this->assertSame(['SELECT GET_LOCK(?, ?)', ['sess_' . substr(hash('sha256', 'sid-lock'), 0, 32), $timeout]], $queries[0] ?? null);
+        }
     }
 
     public function testAdvisoryMysqlLockTimeoutFailsClosed(): void {

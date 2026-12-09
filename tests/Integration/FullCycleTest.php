@@ -14,6 +14,16 @@ class FullCycleTest extends TestCase {
         $_SESSION = [];
     }
 
+    public function testRouteParamsReachTheControllerHelper(): void {
+        $app = new App();
+        $app->get('/user/{id}', TestUserCtrl::class, 'show');
+
+        $response = $app->handle(new Request(method: 'GET', path: '/user/42'));
+
+        $this->assertSame(200, $response->status);
+        $this->assertSame('User 42', $response->body);
+    }
+
     public function testBeforeRouteGuard(): void {
         $_SESSION = [];
         TestGuardedCtrl::$runs = 0;
@@ -30,6 +40,12 @@ class FullCycleTest extends TestCase {
         $this->assertSame(200, $response->status);
         $this->assertSame('secret', $response->body);
         $this->assertSame(1, TestGuardedCtrl::$runs);
+    }
+}
+
+class TestUserCtrl extends Controller {
+    public function show(): Response {
+        return new Response('User ' . $this->param('id'));
     }
 }
 
