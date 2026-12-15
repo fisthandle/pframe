@@ -64,13 +64,7 @@ run_step() {
 }
 
 run_php_lint() {
-    find src tests -type f -name '*.php' -print0 | xargs -0 -n 1 -P 4 php -l > /dev/null
-}
-
-run_quick() {
-    run_step "Syntax check" run_php_lint
-    run_step "Unit tests" composer test:unit
-    run_step "Integration tests" composer test:integration
+    find src tests -type f -name '*.php' -print0 | xargs -0 -r php -l > /dev/null
 }
 
 consumer_copy_present() {
@@ -99,15 +93,60 @@ run_consumer_check() {
     "$ROOT_DIR/bin/check-consumers.sh" "$consumer_root"
 }
 
-run_contracts() {
-    run_step "Contracts tests" composer test:contracts
-    run_step "Consumer copies" run_consumer_check
+# Buffer each job separately so PHPUnit output and step results stay together.
+start_step() {
+    (set +m; run_step "$@") </dev/null > "$logs/${#jobs[@]}" 2>&1 &
+    jobs+=("$!")
 }
 
-run_full() {
-    run_quick
-    run_contracts
-    run_step "Static analysis (phpstan)" composer phpstan
+run_tests() {
+    local logs index result=0
+    local -a jobs=()
+    logs="$(mktemp -d)"
+    cleanup_tests() {
+        local code="${1:-}"
+        trap '' INT TERM
+        trap - EXIT
+        if [[ -n "$code" ]]; then
+            local pid
+            for pid in "${jobs[@]}"; do
+                kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+            done
+            wait 2>/dev/null || true
+        fi
+        rm -rf -- "$logs"
+        if [[ -n "$code" ]]; then
+            exit "$code"
+        fi
+    }
+    trap cleanup_tests EXIT
+    trap 'cleanup_tests 130' INT
+    trap 'cleanup_tests 143' TERM
+    set -m
+
+    if [[ "$PROFILE" != contracts ]]; then
+        start_step "Syntax check" run_php_lint
+        start_step "Process timeout" composer test:timeout
+        start_step "Unit tests" composer test:unit -- --exclude-group process-timeout
+        start_step "Integration tests" composer test:integration
+    fi
+    if [[ "$PROFILE" != quick ]]; then
+        start_step "Contracts tests" composer test:contracts -- --exclude-group release
+        start_step "Release contracts" composer test:contracts -- --group release --exclude-group release-failures
+        start_step "Release failure contracts" composer test:contracts -- --group release-failures
+        start_step "Consumer copies" run_consumer_check
+    fi
+    if [[ "$PROFILE" == full || "$PROFILE" == ci ]]; then
+        start_step "Static analysis (phpstan)" composer phpstan
+    fi
+
+    for index in "${!jobs[@]}"; do
+        wait "${jobs[index]}" || result=1
+        cat "$logs/$index"
+    done
+    set +m
+    cleanup_tests
+    return "$result"
 }
 
 coverage_driver_available() {
@@ -147,13 +186,13 @@ run_coverage() {
     mkdir -p build/coverage
 
     if coverage_driver_available; then
-        run_step "Coverage report" env XDEBUG_MODE=coverage vendor/bin/phpunit --testsuite Unit,Integration,Contracts --coverage-text --coverage-clover build/coverage/clover.xml --coverage-html build/coverage/html
+        run_step "Coverage report" env XDEBUG_MODE=coverage php -d apc.enable_cli=0 vendor/bin/phpunit --testsuite Unit,Integration,Contracts --coverage-text --coverage-clover build/coverage/clover.xml --coverage-html build/coverage/html
         run_step "Coverage threshold" check_coverage_threshold
         return
     fi
 
     if [[ "${PFRAME_FORCE_NO_COVERAGE:-0}" != "1" ]] && command -v phpdbg >/dev/null 2>&1; then
-        run_step "Coverage report" phpdbg -qrr vendor/bin/phpunit --testsuite Unit,Integration,Contracts --coverage-text --coverage-clover build/coverage/clover.xml --coverage-html build/coverage/html
+        run_step "Coverage report" phpdbg -d apc.enable_cli=0 -qrr vendor/bin/phpunit --testsuite Unit,Integration,Contracts --coverage-text --coverage-clover build/coverage/clover.xml --coverage-html build/coverage/html
         run_step "Coverage threshold" check_coverage_threshold
         return
     fi
@@ -236,14 +275,11 @@ run_unsupported() {
 }
 
 case "$PROFILE" in
-    quick)
-        run_quick
-        ;;
-    full)
-        run_full
+    quick|full|contracts)
+        run_tests
         ;;
     ci)
-        run_full
+        run_tests
         run_coverage
         ;;
     coverage)
@@ -251,9 +287,6 @@ case "$PROFILE" in
         ;;
     mutation)
         run_mutation "$@"
-        ;;
-    contracts)
-        run_contracts
         ;;
     e2e)
         run_unsupported "E2E tests (unsupported)"

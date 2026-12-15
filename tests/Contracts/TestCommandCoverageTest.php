@@ -6,6 +6,13 @@ namespace PFrame\Tests\Contracts;
 use PHPUnit\Framework\TestCase;
 
 class TestCommandCoverageTest extends TestCase {
+    private const QUICK_COMMANDS = ['test:unit -- --exclude-group process-timeout', 'test:timeout', 'test:integration'];
+    private const CONTRACT_COMMANDS = [
+        'test:contracts -- --exclude-group release',
+        'test:contracts -- --group release --exclude-group release-failures',
+        'test:contracts -- --group release-failures',
+    ];
+
     private string $tmpDir;
     private string $runner;
     private string $commandLog;
@@ -43,17 +50,17 @@ SH);
         $this->removeTree($this->tmpDir);
     }
 
-    public function testQuickAndFullExecuteExpectedCommandsInOrder(): void {
+    public function testQuickAndFullExecuteEveryParallelCommandOnce(): void {
         $quick = $this->runRunner('quick');
         $this->assertSame(0, $quick['exit'], $quick['output']);
-        $this->assertSame(['test:unit', 'test:integration'], $this->loggedCommands());
+        $this->assertEqualsCanonicalizing(self::QUICK_COMMANDS, $this->loggedCommands());
 
         file_put_contents($this->commandLog, '');
         $full = $this->runRunner('full');
         $this->assertSame(0, $full['exit'], $full['output']);
         $this->assertStringContainsString('step=Consumer copies', $full['output']);
-        $this->assertSame(
-            ['test:unit', 'test:integration', 'test:contracts', 'phpstan'],
+        $this->assertEqualsCanonicalizing(
+            [...self::QUICK_COMMANDS, ...self::CONTRACT_COMMANDS, 'phpstan'],
             $this->loggedCommands(),
         );
     }
@@ -66,7 +73,7 @@ SH);
 
         $this->assertSame(1, $result['exit'], $result['output']);
         $this->assertStringContainsString('Some consumers are outdated.', $result['output']);
-        $this->assertSame(['test:unit', 'test:integration', 'test:contracts'], $this->loggedCommands());
+        $this->assertEqualsCanonicalizing([...self::QUICK_COMMANDS, ...self::CONTRACT_COMMANDS, 'phpstan'], $this->loggedCommands());
     }
 
     public function testContractsChecksConsumerWhenRootIsItsGitRepository(): void {
@@ -77,7 +84,7 @@ SH);
 
         $this->assertSame(1, $result['exit'], $result['output']);
         $this->assertStringContainsString('Some consumers are outdated.', $result['output']);
-        $this->assertSame(['test:contracts'], $this->loggedCommands());
+        $this->assertEqualsCanonicalizing(self::CONTRACT_COMMANDS, $this->loggedCommands());
     }
 
     public function testContractsIgnoresIgnoredUntrackedConsumerCopy(): void {
@@ -92,15 +99,15 @@ SH);
 
         $this->assertSame(0, $result['exit'], $result['output']);
         $this->assertStringContainsString('No external consumer copies found', $result['output']);
-        $this->assertSame(['test:contracts'], $this->loggedCommands());
+        $this->assertEqualsCanonicalizing(self::CONTRACT_COMMANDS, $this->loggedCommands());
     }
 
-    public function testRunnerStopsAndFailsWhenACommandFails(): void {
-        $result = $this->runRunner('quick', ['PFRAME_FAIL_COMMAND' => 'test:unit']);
+    public function testRunnerWaitsForAllJobsAndFailsWhenOneFails(): void {
+        $result = $this->runRunner('quick', ['PFRAME_FAIL_COMMAND' => 'test:unit -- --exclude-group process-timeout']);
 
         $this->assertSame(1, $result['exit'], $result['output']);
-        $this->assertStringContainsString('status=fail', $result['output']);
-        $this->assertSame(['test:unit'], $this->loggedCommands());
+        $this->assertMatchesRegularExpression('/status=fail duration=\d+s step=Unit tests.*status=ok duration=\d+s step=Integration tests/s', $result['output']);
+        $this->assertEqualsCanonicalizing(self::QUICK_COMMANDS, $this->loggedCommands());
     }
 
     public function testCiFailsWhenCoverageDriverIsUnavailable(): void {
@@ -109,8 +116,8 @@ SH);
         $this->assertSame(1, $result['exit'], $result['output']);
         $this->assertStringContainsString('Coverage driver unavailable', $result['output']);
         $this->assertStringContainsString('status=fail', $result['output']);
-        $this->assertSame(
-            ['test:unit', 'test:integration', 'test:contracts', 'phpstan'],
+        $this->assertEqualsCanonicalizing(
+            [...self::QUICK_COMMANDS, ...self::CONTRACT_COMMANDS, 'phpstan'],
             $this->loggedCommands(),
         );
     }

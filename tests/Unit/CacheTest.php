@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PFrame\Tests\Unit;
 
 use PFrame\Cache;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 class CacheTest extends TestCase {
@@ -48,6 +49,7 @@ class CacheTest extends TestCase {
         new Cache();
     }
 
+    #[Group('apcu')]
     public function testApcuModeWorksWithoutDir(): void {
         if (!$this->hasApcu) {
             $this->markTestSkipped('APCu is disabled in this environment.');

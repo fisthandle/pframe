@@ -530,6 +530,11 @@ Test standard v1 profiles:
 ./bin/test ui         # unsupported in framework repo (exit 2)
 ```
 
+Independent checks run in parallel and report in a fixed order. Unit and Integration
+run the file backend and APCu-specific cases in separate PHP processes. The APCu
+cases require the extension. Integration includes a loopback HTTP server on an
+ephemeral port with a temporary SQLite database.
+
 Composer commands (`test`, `test:quick`, `test:full`, `test:ci`, `test:coverage` wrap the runner;
 `test:unit`, `test:integration`, `test:contracts` run the named PHPUnit suite directly):
 

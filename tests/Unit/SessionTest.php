@@ -513,39 +513,37 @@ class SessionTest extends TestCase {
         }
     }
 
-    public function testAdvisoryMysqlLockUsesDefaultAndConfiguredTimeout(): void {
-        $pdo = new \PDO('sqlite::memory:');
-        $queries = [];
-        $db = $this->createStub(Db::class);
+    public function testAdvisoryMysqlLockProtectsWritesAndPreservesActiveTransaction(): void {
+        // Only MySQL's advisory lock functions are simulated. SQLite executes the session queries.
+        $db = $this->getStubBuilder(Db::class)
+            ->setConstructorArgs([['dsn' => 'sqlite::memory:']])
+            ->onlyMethods(['driver', 'var'])
+            ->getStub();
         $db->method('driver')->willReturn('mysql');
-        $db->method('pdo')->willReturn($pdo);
-        $db->method('var')->willReturnCallback(
-            static function (string $sql, mixed $params = null) use (&$queries): mixed {
-                $queries[] = [$sql, $params];
+        $db->pdo()->exec(file_get_contents(dirname(__DIR__, 2) . '/db/sessions.sqlite.sql'));
+        $calls = [];
+        $db->method('var')->willReturnCallback(static function (string $sql, array $params) use (&$calls): int {
+            $calls[] = [$sql, $params];
+            return 1;
+        });
 
-                if (str_starts_with($sql, 'SELECT GET_LOCK')) {
-                    return 1;
-                }
-                if (str_starts_with($sql, 'SELECT RELEASE_LOCK')) {
-                    return 1;
-                }
-
-                return null;
-            }
-        );
-        $db->method('row')->willReturn(['data' => 'payload', 'stamp' => time()]);
-
-        $sessions = [
-            5 => new Session($db, advisory: true),
-            7 => new Session($db, advisory: true, lockTimeout: 7),
-        ];
-        foreach ($sessions as $timeout => $session) {
-            $queries = [];
+        $lock = 'sess_' . substr(hash('sha256', 'sid-lock'), 0, 32);
+        foreach ([5 => new Session($db), 7 => new Session($db, lockTimeout: 7)] as $timeout => $session) {
+            $calls = [];
+            $pdo = $db->pdo();
+            $this->assertTrue($pdo->beginTransaction());
+            $db->exec('INSERT INTO sessions (session_id, data, ip, agent, stamp) VALUES (?, ?, ?, ?, ?)',
+                ['sid-lock', 'payload', '', '', time()]);
             $session->open('', '');
             $this->assertSame('payload', $session->read('sid-lock'));
+            $this->assertTrue($pdo->inTransaction());
+            $this->assertSame([['SELECT GET_LOCK(?, ?)', [$lock, $timeout]]], $calls);
+            $this->assertTrue($session->write('sid-lock', 'updated'));
+            $this->assertSame('updated', $pdo->query('SELECT data FROM sessions')->fetchColumn());
+            $this->assertSame(['SELECT RELEASE_LOCK(?)', [$lock]], $calls[1] ?? null);
             $this->assertTrue($session->close());
-
-            $this->assertSame(['SELECT GET_LOCK(?, ?)', ['sess_' . substr(hash('sha256', 'sid-lock'), 0, 32), $timeout]], $queries[0] ?? null);
+            $this->assertCount(2, $calls, 'close() must not release the lock twice');
+            $this->assertTrue($pdo->rollBack());
         }
     }
 
@@ -581,6 +579,7 @@ class SessionTest extends TestCase {
             $this->assertSame(['Retry-After' => '3'], $e->headers);
         }
         $this->assertFalse($session->write('sid-timeout', 'new-data'));
+        $this->assertFalse($session->destroy('sid-timeout'));
 
         // close completes cleanly
         $this->assertTrue($session->close());
@@ -590,36 +589,7 @@ class SessionTest extends TestCase {
         $this->assertEmpty($releaseCalls, 'RELEASE_LOCK must not be called when lock was never acquired');
     }
 
-    public function testAdvisoryLockDoesNotRollbackActiveTransaction(): void {
-        $pdo = new \PDO('sqlite::memory:');
-        $this->assertTrue($pdo->beginTransaction());
-
-        $db = $this->createStub(Db::class);
-        $db->method('driver')->willReturn('mysql');
-        $db->method('pdo')->willReturn($pdo);
-        $db->method('var')->willReturnCallback(
-            static function (string $sql): mixed {
-                if (str_starts_with($sql, 'SELECT GET_LOCK')) {
-                    return 1;
-                }
-                if (str_starts_with($sql, 'SELECT RELEASE_LOCK')) {
-                    return 1;
-                }
-
-                return null;
-            }
-        );
-        $db->method('row')->willReturn(['data' => 'payload', 'stamp' => time()]);
-
-        $session = new Session($db, advisory: true, lockTimeout: 5);
-        $session->open('', '');
-        $this->assertSame('payload', $session->read('sid-active-tx'));
-        $this->assertTrue($pdo->inTransaction(), 'Session lock acquisition must not rollback an active transaction');
-        $this->assertTrue($session->close());
-        $this->assertTrue($pdo->rollBack());
-    }
-
-    public function testRegenerateReturnsBoolean(): void {
+    public function testRegenerateWithoutDeletionKeepsOldSession(): void {
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
         }
@@ -629,7 +599,11 @@ class SessionTest extends TestCase {
         session_id(bin2hex(random_bytes(8)));
         session_start();
 
-        $this->assertIsBool($session->regenerate(false));
+        $oldId = session_id();
+        $_SESSION['user'] = ['id' => 42];
+        $this->assertTrue($session->regenerate(false));
+        $this->assertNotSame($oldId, session_id());
+        $this->assertTrue($session->validateId($oldId));
 
         if (session_status() === PHP_SESSION_ACTIVE) {
             session_write_close();
@@ -723,77 +697,6 @@ class SessionTest extends TestCase {
         $this->assertFalse($session->read('sid-error'));
         $this->assertFalse($session->write('sid-error', 'new'));
         $this->assertTrue($session->close());
-    }
-
-    public function testAdvisoryMysqlNormalFlowWritesAndReleasesLock(): void {
-        $pdo = new \PDO('sqlite::memory:');
-        $calls = [];
-        $db = $this->getMockBuilder(Db::class)
-            ->disableOriginalConstructor()
-            ->onlyMethods(['driver', 'pdo', 'var', 'row', 'exec'])
-            ->getMock();
-        $db->method('driver')->willReturn('mysql');
-        $db->method('pdo')->willReturn($pdo);
-        $db->method('var')->willReturnCallback(
-            static function (string $sql, mixed $params = null) use (&$calls): mixed {
-                $calls[] = $sql;
-                if (str_starts_with($sql, 'SELECT GET_LOCK')) {
-                    return 1;
-                }
-                if (str_starts_with($sql, 'SELECT RELEASE_LOCK')) {
-                    return 1;
-                }
-                return null;
-            }
-        );
-        $db->method('row')->willReturn(['data' => 'orig', 'stamp' => time()]);
-        $db->expects($this->once())
-            ->method('exec')
-            ->with(
-                'UPDATE sessions SET data = ?, ip = ?, agent = ?, stamp = ? WHERE session_id = ?',
-                $this->anything(),
-            )
-            ->willReturn(1);
-
-        $session = new Session($db, advisory: true, lockTimeout: 5);
-        $session->open('', '');
-        $this->assertSame('orig', $session->read('sid-ok'));
-        $this->assertTrue($session->write('sid-ok', 'updated'));
-
-        // close() calls releaseLock() again — must be safe (no-op since lockName already null)
-        $this->assertTrue($session->close());
-
-        $releaseCalls = array_filter($calls, fn(string $s) => str_starts_with($s, 'SELECT RELEASE_LOCK'));
-        $this->assertCount(1, $releaseCalls, 'RELEASE_LOCK must be called exactly once (by write, not again by close)');
-    }
-
-    public function testDestroyFailsWhenAdvisoryLockCannotBeAcquired(): void {
-        $pdo = new \PDO('sqlite::memory:');
-        $db = $this->getMockBuilder(Db::class)
-            ->disableOriginalConstructor()
-            ->onlyMethods(['driver', 'pdo', 'var', 'row', 'exec'])
-            ->getMock();
-        $db->method('driver')->willReturn('mysql');
-        $db->method('pdo')->willReturn($pdo);
-        $db->method('var')->willReturnCallback(
-            static function (string $sql): mixed {
-                if (str_starts_with($sql, 'SELECT GET_LOCK')) {
-                    return 0; // timeout
-                }
-                return null;
-            }
-        );
-        $db->method('row')->willReturn(['data' => 'active-session', 'stamp' => time()]);
-        $db->expects($this->never())->method('exec');
-
-        $session = new Session($db, advisory: true, lockTimeout: 1);
-        $session->open('', '');
-        try {
-            $session->read('sid-destroy');
-            $this->fail('Lock timeout must throw SessionLockException');
-        } catch (SessionLockException) {
-        }
-        $this->assertFalse($session->destroy('sid-destroy'));
     }
 
     public function testSqliteAdvisoryModePreventsLostUpdateAcrossProcesses(): void {

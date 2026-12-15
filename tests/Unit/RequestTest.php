@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PFrame\Tests\Unit;
 
 use PFrame\Request;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 class RequestTest extends TestCase {
@@ -72,6 +73,7 @@ class RequestTest extends TestCase {
         $this->assertSame('203.0.113.5', $req->ip);
     }
 
+    #[Group('apcu')]
     public function testTrustedProxyHostnameCacheServesKnownRemoteAddress(): void {
         $key = $this->trustedProxyCacheKey(['localhost']);
         apcu_store($key, ['localhost' => ['10.9.9.9']], 60);
@@ -87,6 +89,7 @@ class RequestTest extends TestCase {
         $this->assertSame(['192.0.2.1', '10.9.9.9'], Request::resolveTrustedProxies(['192.0.2.1', 'localhost'], '192.0.2.1'));
     }
 
+    #[Group('apcu')]
     public function testTrustedProxyHostnameCacheIgnoresMalformedEntry(): void {
         $key = $this->trustedProxyCacheKey(['localhost']);
         apcu_store($key, ['127.0.0.1'], 60);
@@ -106,6 +109,7 @@ class RequestTest extends TestCase {
         );
     }
 
+    #[Group('apcu')]
     public function testTrustedProxyHostnameCacheIsRefreshedForUnknownRemoteAddress(): void {
         $key = $this->trustedProxyCacheKey(['localhost']);
         apcu_store($key, ['localhost' => ['10.9.9.9']], 60);
@@ -118,6 +122,7 @@ class RequestTest extends TestCase {
         $this->assertSame(['localhost' => ['127.0.0.1']], apcu_fetch($key));
     }
 
+    #[Group('apcu')]
     public function testTrustedProxyHostnameCacheIsSkippedWithoutRemoteAddress(): void {
         $key = $this->trustedProxyCacheKey(['localhost']);
         apcu_store($key, ['localhost' => ['10.9.9.9']], 60);

@@ -3,17 +3,37 @@ declare(strict_types=1);
 
 namespace PFrame\Tests\Contracts;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
+#[Group('release')]
 class ReleaseTest extends TestCase {
     private string $devDir;
+    private static ?string $template = null;
 
     protected function setUp(): void {
         $this->devDir = sys_get_temp_dir() . '/pframe_release_contract_' . bin2hex(random_bytes(6));
+        if (!isset(self::$template)) {
+            $candidate = $this->devDir . '-template';
+            $this->createTemplate($candidate);
+            self::$template = $candidate;
+        }
+        $copy = $this->sh("cp -R '" . self::$template . "' '{$this->devDir}'");
+        $this->assertSame(0, $copy['exit'], $copy['output']);
+    }
+
+    public static function tearDownAfterClass(): void {
+        if (isset(self::$template)) {
+            exec('rm -rf ' . escapeshellarg(self::$template));
+            self::$template = null;
+        }
+    }
+
+    private function createTemplate(string $template): void {
         $root = dirname(__DIR__, 2);
-        $this->sh(<<<SH
+        $result = $this->sh(<<<SH
             set -e
-            dev='{$this->devDir}'
+            dev='{$template}'
             mkdir -p "\$dev/pframe/bin" "\$dev/pframe/src"
             cp '{$root}/bin/release' '{$root}/bin/consumers.sh' "\$dev/pframe/bin/"
             printf '#!/bin/sh\\nexit 0\\n' > "\$dev/pframe/bin/test"; chmod +x "\$dev/pframe/bin/test"
@@ -23,7 +43,7 @@ class ReleaseTest extends TestCase {
             git init --quiet -b main "\$dev/pframe"
             git -C "\$dev/pframe" add -A && git -C "\$dev/pframe" commit --quiet -m 'Release subject'
             git init --quiet --bare "\$dev/origin.git"
-            git -C "\$dev/pframe" remote add origin "\$dev/origin.git"
+            git -C "\$dev/pframe" remote add origin ../origin.git
             git -C "\$dev/pframe" push --quiet origin main
             for consumer in good broken dirty; do
                 mkdir -p "\$dev/\$consumer/lib"
@@ -35,6 +55,7 @@ class ReleaseTest extends TestCase {
             done
             touch "\$dev/dirty/wip.txt"
             SH);
+        $this->assertSame(0, $result['exit'], $result['output']);
     }
 
     protected function tearDown(): void {
@@ -100,6 +121,7 @@ class ReleaseTest extends TestCase {
         $this->assertSame('', $this->sh("git -C '{$this->devDir}/mono' status --porcelain")['output']);
     }
 
+    #[Group('release-failures')]
     public function testConsumerGateScriptReplacesComposerTestAndItsFailureRollsBack(): void {
         $this->sh(<<<SH
             set -e
@@ -118,6 +140,7 @@ class ReleaseTest extends TestCase {
         $this->assertSame('', $this->sh("git -C '{$this->devDir}/good' status --porcelain")['output']);
     }
 
+    #[Group('release-failures')]
     public function testRejectedCommitHookRollsBackCopy(): void {
         $this->sh("printf '#!/bin/sh\\nexit 1\\n' > '{$this->devDir}/good/.git/hooks/pre-commit' && chmod +x '{$this->devDir}/good/.git/hooks/pre-commit'");
 
@@ -130,6 +153,7 @@ class ReleaseTest extends TestCase {
         $this->assertSame('', $this->sh("git -C '{$this->devDir}/good' status --porcelain")['output']);
     }
 
+    #[Group('release-failures')]
     public function testPushWithoutUpstreamSkipsBeforeCopying(): void {
         $result = $this->sh("'{$this->devDir}/pframe/bin/release' --push good");
 
@@ -138,6 +162,7 @@ class ReleaseTest extends TestCase {
         $this->assertStringEqualsFile($this->devDir . '/good/lib/PFrame.php', "<?php // v1\n");
     }
 
+    #[Group('release-failures')]
     public function testRepeatedPushAfterRejectedReleaseDoesNotReportSuccessOrPushAnything(): void {
         $this->sh(<<<SH
             set -e
@@ -165,6 +190,7 @@ class ReleaseTest extends TestCase {
         $this->assertSame($publishedHead, trim($this->sh("git -C '{$this->devDir}/good' rev-parse '@{u}'")['output']));
     }
 
+    #[Group('release-failures')]
     public function testRefusesUnpushedPframeCommit(): void {
         $this->sh("cd '{$this->devDir}/pframe' && echo '<?php // v3' > src/PFrame.php && git commit --quiet -am local");
 

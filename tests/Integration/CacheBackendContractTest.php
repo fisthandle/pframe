@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace PFrame\Tests\Integration;
 
 use PFrame\Cache;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 
 class CacheBackendContractTest extends TestCase {
@@ -46,15 +47,31 @@ class CacheBackendContractTest extends TestCase {
             $cache = $expected === 'apcu' ? new Cache() : new Cache($dir);
             $key = 'ttl-contract-' . bin2hex(random_bytes(6));
             $permanentKey = $key . '-permanent';
-            $cache->set($key, 1, 1);
+            $cache->set($key, 1, $expected === 'file' ? 30 : 1);
+            $path = $dir . '/' . md5($key) . '.cache';
+            if ($expected === 'file') {
+                $entry = unserialize(file_get_contents($path), ['allowed_classes' => false]);
+                $entry['time'] = time() - 10;
+                file_put_contents($path, serialize($entry));
+            }
             $cache->set($permanentKey, 7);
 
             $this->assertSame(2, $cache->increment($key, 60));
             $this->assertSame(8, $cache->increment($permanentKey, 1));
-            // TTL ma rozdzielczość sekund; czekaj na wygaśnięcie zamiast stałego sleep(2).
-            $deadline = microtime(true) + 3;
-            while ($cache->get($key, 'expired') !== 'expired' && microtime(true) < $deadline) {
-                usleep(20_000);
+            if ($expected === 'file') {
+                $permanent = unserialize(file_get_contents($dir . '/' . md5($permanentKey) . '.cache'), ['allowed_classes' => false]);
+                $this->assertSame(0, $permanent['ttl']);
+                $updated = unserialize(file_get_contents($path), ['allowed_classes' => false]);
+                $this->assertSame($entry['time'], $updated['time']);
+                $this->assertSame(30, $updated['ttl']);
+                $updated['time'] = time() - 31;
+                file_put_contents($path, serialize($updated));
+            } else {
+                // APCu owns its clock. Wait for the real one-second TTL on this backend.
+                $deadline = hrtime(true) + 3_000_000_000;
+                while ($cache->get($key, 'expired') !== 'expired' && hrtime(true) < $deadline) {
+                    usleep(20_000);
+                }
             }
             $this->assertSame('expired', $cache->get($key, 'expired'));
             $this->assertSame(8, $cache->get($permanentKey));
@@ -71,6 +88,7 @@ class CacheBackendContractTest extends TestCase {
         }
     }
 
+    #[Group('apcu')]
     public function testApcuClearRemovesOwnEntriesAndKeepsForeignKeys(): void {
         if (!function_exists('apcu_enabled') || !apcu_enabled()) {
             $this->markTestSkipped('APCu is disabled in this environment.');

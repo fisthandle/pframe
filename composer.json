@@ -42,9 +42,16 @@
     },
     "scripts": {
         "test": "./bin/test quick",
-        "test:unit": "phpunit --testsuite Unit",
-        "test:integration": "phpunit --testsuite Integration",
-        "test:contracts": "phpunit --testsuite Contracts",
+        "test:unit": [
+            "@php -d apc.enable_cli=0 vendor/bin/phpunit --do-not-record-test-run-history --testsuite Unit --exclude-group apcu",
+            "@php -d apc.enable_cli=1 vendor/bin/phpunit --do-not-record-test-run-history --testsuite Unit --group apcu"
+        ],
+        "test:timeout": "@php vendor/bin/phpunit --do-not-record-test-run-history --testsuite Unit --group process-timeout",
+        "test:integration": [
+            "@php -d apc.enable_cli=0 vendor/bin/phpunit --do-not-record-test-run-history --testsuite Integration --exclude-group apcu",
+            "@php -d apc.enable_cli=1 vendor/bin/phpunit --do-not-record-test-run-history --testsuite Integration --group apcu"
+        ],
+        "test:contracts": "phpunit --do-not-record-test-run-history --testsuite Contracts",
         "test:quick": "./bin/test quick",
         "test:full": "./bin/test full",
         "test:ci": "./bin/test ci",

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace PFrame\Tests\Unit;
 
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use PFrame\Log;
 use PFrame\Tick;
@@ -134,6 +135,7 @@ class TickTest extends TestCase {
         self::assertSame(1, $counter);
     }
 
+    #[Group('apcu')]
     public function testApcuMissUsesAndWarmsPersistedLastRunFile(): void {
         if (!function_exists('apcu_enabled') || !apcu_enabled()) {
             self::markTestSkipped('APCu CLI is required for the persistent last-run regression.');
@@ -216,40 +218,32 @@ class TickTest extends TestCase {
         self::assertStringContainsString('timeout', strtolower($results['slow_cmd']['error']));
     }
 
-    public function testCommandTimeoutGracefulKill(): void {
-        $tick = new Tick($this->cacheDir);
-        $task = $tick->task('timeout_test')
-            ->every(1)
-            ->command(PHP_BINARY . ' -r "sleep(30);"', 1);
-
-        $result = $task->execute();
-
-        self::assertFalse($result['success']);
-        self::assertStringContainsString('timeout', strtolower($result['error'] ?? ''));
-    }
-
+    #[Group('process-timeout')]
     public function testCommandTimeoutKillsIsolatedChildProcessGroup(): void {
-        if (PHP_OS_FAMILY !== 'Linux' || (!is_executable('/usr/bin/setsid') && !is_executable('/bin/setsid'))) {
-            self::markTestSkipped('Linux setsid is required for process-group regression.');
-        }
-
+        $isolated = PHP_OS_FAMILY === 'Linux' && (is_executable('/usr/bin/setsid') || is_executable('/bin/setsid'));
         $pidFile = $this->cacheDir . '/child.pid';
-        $command = "sh -c 'echo \$\$ > " . $pidFile . "; exec sleep 30' & wait";
-        $task = (new TickTask('process_group_timeout'))->command($command, 1);
+        $script = 'file_put_contents($argv[1], (string) getmypid()); sleep(30);';
+        $command = escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($script) . ' ' . escapeshellarg($pidFile);
+        $task = (new Tick($this->cacheDir))->task('timeout_test')->every(1)
+            ->command($isolated ? $command . ' & wait' : 'exec ' . $command, 1);
 
         $result = $task->execute();
         $childPid = (int) file_get_contents($pidFile);
 
         try {
             self::assertFalse($result['success']);
+            self::assertStringContainsString('timeout', strtolower($result['error'] ?? ''));
             self::assertGreaterThan(0, $childPid);
+            if (!$isolated) {
+                return;
+            }
             $deadline = microtime(true) + 2;
             while ($this->processAlive($childPid) && microtime(true) < $deadline) {
                 usleep(20_000);
             }
             self::assertFalse($this->processAlive($childPid), 'Timed-out child must not outlive its isolated process group');
         } finally {
-            if ($childPid > 0 && $this->processAlive($childPid)) {
+            if ($isolated && $childPid > 0 && $this->processAlive($childPid)) {
                 posix_kill($childPid, 9);
             }
         }
