@@ -182,4 +182,63 @@ PHP;
             rmdir($dir);
         }
     }
+
+    public function testFailureLimitSerializesChecksAcrossProcesses(): void {
+        $dir = sys_get_temp_dir() . '/pframe_cache_failure_limit_' . bin2hex(random_bytes(6));
+        mkdir($dir, 0777, true);
+        $script = <<<'PHP'
+require $argv[1];
+$cache = new \PFrame\Cache($argv[2]);
+while (!is_file($argv[2] . '/go')) {
+    usleep(500);
+    clearstatcache();
+}
+$checked = false;
+$count = $cache->checkWithFailureLimit('login', 3, 60, static function () use (&$checked): bool {
+    $checked = true;
+    usleep(50_000);
+    return false;
+});
+echo $count, $checked ? ':checked' : ':skipped';
+PHP;
+        $processes = [];
+        $pipes = [];
+
+        try {
+            for ($index = 0; $index < 6; $index++) {
+                $process = proc_open(
+                    [PHP_BINARY, '-d', 'apc.enable_cli=0', '-r', $script, dirname(__DIR__, 2) . '/vendor/autoload.php', $dir],
+                    [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                    $pipes[$index],
+                );
+                $this->assertIsResource($process);
+                $processes[$index] = $process;
+            }
+            touch($dir . '/go');
+
+            $results = [];
+            foreach ($processes as $index => $process) {
+                $output = (string) stream_get_contents($pipes[$index][1]);
+                $error = (string) stream_get_contents($pipes[$index][2]);
+                fclose($pipes[$index][1]);
+                fclose($pipes[$index][2]);
+                unset($processes[$index]);
+                $this->assertSame(0, proc_close($process), $error);
+                $results[] = $output;
+            }
+            sort($results);
+
+            // Bez blokady kilka procesów odczytałoby ten sam licznik i wykonało więcej niż 3 sprawdzenia.
+            $this->assertSame(['1:checked', '2:checked', '3:checked', '4:skipped', '5:skipped', '5:skipped'], $results);
+        } finally {
+            foreach ($processes as $process) {
+                proc_terminate($process);
+                proc_close($process);
+            }
+            foreach (array_merge(glob($dir . '/*') ?: [], glob($dir . '/.pframe-cache-lock-*') ?: []) as $file) {
+                unlink($file);
+            }
+            rmdir($dir);
+        }
+    }
 }

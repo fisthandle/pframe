@@ -131,6 +131,100 @@ class CacheTest extends TestCase {
         $this->cache->increment($key);
     }
 
+    public function testCheckWithFailureLimitCountsFailuresAndBlocksWithoutCallingCheck(): void {
+        $calls = 0;
+        $check = static function () use (&$calls): bool {
+            $calls++;
+            return false;
+        };
+
+        $this->assertSame(1, $this->cache->checkWithFailureLimit('limit', 3, 60, $check));
+        $this->assertSame(2, $this->cache->checkWithFailureLimit('limit', 3, 60, $check));
+        $this->assertSame(3, $this->cache->checkWithFailureLimit('limit', 3, 60, $check));
+        $this->assertSame(3, $calls);
+        $this->assertSame(3, $this->cache->get('limit'));
+
+        $this->assertSame(4, $this->cache->checkWithFailureLimit('limit', 3, 60, $check));
+        $this->assertSame(5, $this->cache->checkWithFailureLimit('limit', 3, 60, $check));
+        $this->assertSame(5, $this->cache->checkWithFailureLimit('limit', 3, 60, $check));
+        $this->assertSame(3, $calls);
+        $this->assertSame(4, $this->cache->get('limit'));
+    }
+
+    public function testCheckWithFailureLimitSuccessKeepsCounter(): void {
+        $succeed = static fn(): bool => true;
+
+        $this->assertSame(0, $this->cache->checkWithFailureLimit('limit-ok', 3, 60, $succeed));
+        $this->assertSame('missing', $this->cache->get('limit-ok', 'missing'));
+
+        $this->assertSame(1, $this->cache->checkWithFailureLimit('limit-ok', 3, 60, static fn(): bool => false));
+        $this->assertSame(0, $this->cache->checkWithFailureLimit('limit-ok', 3, 60, $succeed));
+        $this->assertSame(1, $this->cache->get('limit-ok'));
+    }
+
+    public function testCheckWithFailureLimitBlocksEvenCorrectCheckAtLimit(): void {
+        $this->cache->set('limit-full', 2, 60);
+        $called = false;
+        $check = static function () use (&$called): bool {
+            $called = true;
+            return true;
+        };
+
+        $this->assertSame(3, $this->cache->checkWithFailureLimit('limit-full', 2, 60, $check));
+        $this->assertSame(4, $this->cache->checkWithFailureLimit('limit-full', 2, 60, $check));
+        $this->assertFalse($called);
+    }
+
+    public function testCheckWithFailureLimitReleasesLockWhenCheckThrows(): void {
+        try {
+            $this->cache->checkWithFailureLimit('limit-throw', 3, 60, static fn(): bool => throw new \LogicException('boom'));
+            $this->fail('Expected the check exception to propagate.');
+        } catch (\LogicException $e) {
+            $this->assertSame('boom', $e->getMessage());
+        }
+
+        $this->assertSame('missing', $this->cache->get('limit-throw', 'missing'));
+        $this->assertSame(1, $this->cache->checkWithFailureLimit('limit-throw', 3, 60, static fn(): bool => false));
+    }
+
+    public function testCheckWithFailureLimitRejectsNonIntegerState(): void {
+        $this->cache->set('limit-invalid', 'not-an-integer', 60);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Cache entry is not an integer');
+        $this->cache->checkWithFailureLimit('limit-invalid', 3, 60, static fn(): bool => true);
+    }
+
+    public function testCheckWithFailureLimitRestartsAfterExpiryAndStoresTtl(): void {
+        if ($this->hasApcu) {
+            $this->markTestSkipped('This regression exercises the file backend.');
+        }
+
+        $path = $this->dir . '/' . md5('limit-expired') . '.cache';
+        file_put_contents($path, serialize(['value' => 9, 'ttl' => 1, 'time' => time() - 5]));
+
+        $this->assertSame(1, $this->cache->checkWithFailureLimit('limit-expired', 3, 60, static fn(): bool => false));
+        $entry = unserialize((string) file_get_contents($path), ['allowed_classes' => false]);
+        $this->assertSame(1, $entry['value']);
+        $this->assertSame(60, $entry['ttl']);
+    }
+
+    #[Group('apcu')]
+    public function testCheckWithFailureLimitKeepsApcuCounterButNeedsDirForLock(): void {
+        if (!$this->hasApcu) {
+            $this->markTestSkipped('APCu is disabled in this environment.');
+        }
+
+        $this->assertSame(1, $this->cache->checkWithFailureLimit('limit-apcu', 1, 60, static fn(): bool => false));
+        $this->assertSame(2, $this->cache->checkWithFailureLimit('limit-apcu', 1, 60, static fn(): bool => true));
+        $this->assertSame(2, $this->cache->get('limit-apcu'));
+        $this->assertFileDoesNotExist($this->dir . '/' . md5('limit-apcu') . '.cache');
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Cache directory is required for file backend.');
+        (new Cache())->checkWithFailureLimit('limit-apcu', 1, 60, static fn(): bool => true);
+    }
+
     public function testRateCheckFailsClosedWhenLockCannotBeCreated(): void {
         if ($this->hasApcu) {
             $this->markTestSkipped('This regression exercises the file backend.');

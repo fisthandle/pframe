@@ -5311,6 +5311,33 @@ namespace PFrame {
             });
         }
 
+        /**
+         * Runs the check under a lock shared by PHP workers. Requires a cache directory.
+         * Returns 0 on success, the failure count on failure, or $max + 1 / $max + 2
+         * for the first / subsequent blocked attempts.
+         *
+         * @param callable(): bool $check
+         */
+        public function checkWithFailureLimit(string $key, int $max, int $ttl, callable $check): int {
+            return $this->withFileLock($key, function () use ($key, $max, $ttl, $check): int {
+                $count = $this->get($key, 0);
+                if (!is_int($count)) {
+                    throw new \RuntimeException('Cache entry is not an integer: ' . $key);
+                }
+                if ($count > $max) {
+                    return $max + 2;
+                }
+
+                if ($count < $max && $check()) {
+                    return 0;
+                }
+
+                $count++;
+                $this->storeUnlocked($key, $count, $ttl);
+                return $count;
+            });
+        }
+
         public function delete(string $key): void {
             if ($this->hasApcu) {
                 apcu_delete($this->apcuKey($key));

@@ -438,6 +438,14 @@ replace a value and its expiry explicitly.
 updates atomic between concurrent requests. Internal `.pframe-cache-lock-*` files are deliberately
 kept by `clear()`; deleting a lock path while another process holds it would break mutual exclusion.
 
+`Cache::checkWithFailureLimit($key, $max, $ttl, $check)` counts failed checks (for example password
+attempts) and runs `$check` under the key's file lock, so concurrent workers cannot exceed `$max`
+checks. It requires a cache directory even when APCu stores the counter. It returns `0` when
+`$check()` succeeds (the counter is left unchanged), the new failure count (`1`..`$max`) when it fails,
+`$max + 1` for the first blocked attempt and `$max + 2` for later blocked attempts; blocked attempts
+never call `$check`. A new counter expires after `$ttl` seconds and each failure renews it; put a time
+window in `$key` for a fixed window. Keep `$check` short and do not touch the same key inside it.
+
 Expired APCu entries are reclaimed by APCu. For the file backend, schedule bounded maintenance so
 expired entries that are no longer read do not accumulate:
 
