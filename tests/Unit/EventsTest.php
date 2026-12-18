@@ -637,6 +637,34 @@ class EventsTest extends TestCase {
         $this->assertSame('keep', file_get_contents($this->dir . '-old_events.jsonl'));
     }
 
+    public function testUnavailableMergeFilePreservesTheNewSourceAndPreviousArchive(): void {
+        $this->app();
+        $path = $this->dir . '20261020_events.jsonl';
+        file_put_contents($path, "new\n");
+        file_put_contents($path . '.gz', gzencode("old\n"));
+        mkdir($path . '.pframe-merge.tmp');
+
+        $this->assertSame('failed=RuntimeException', Events::maintain('20261027', $this->dir));
+        $this->assertSame("new\n", file_get_contents($path));
+        $this->assertSame("old\n", gzdecode(file_get_contents($path . '.gz')));
+    }
+
+    public function testInterruptedRestoreReadsAndArchivesHardLinkedSourceOnce(): void {
+        $this->app();
+        $path = $this->dir . '20261020_events.jsonl';
+        file_put_contents($path, "{\"n\":1}\n");
+        touch($path . '.pframe-merge.tmp');
+        link($path, $path . '.pframe-source.tmp');
+        file_put_contents($path, "{\"n\":2}\n", FILE_APPEND);
+
+        $before = Events::files('20261020', '20261020', dir: $this->dir);
+        $result = Events::maintain('20261027', $this->dir);
+        $this->assertSame([1, 2], array_column(iterator_to_array(Events::lines([$path . '.gz']), false), 'n'));
+        $this->assertSame([$path], $before);
+        $this->assertStringContainsString('compressed=1', $result);
+        $this->assertSame([], glob($this->dir . '*.tmp'));
+    }
+
     public function testFailedArchiveReplaceLeavesNoTemporaryFile(): void {
         $this->app();
         mkdir($this->dir . '20261020_events.jsonl.gz');

@@ -351,6 +351,15 @@ Omitting `db` retains the last connection that began a tracked transaction in th
 `Events::resume($previous)` restores that choice when returning from a nested run.
 
 `Events::maintain()` merges closed-day JSONL files into any existing archives for those dates.
+Maintenance locks the local directory with `flock`. An overlapping call returns `skipped=busy`.
+The next run resumes an interrupted merge or retries cleanup of an already published batch.
+Leave the `.pframe-source.tmp` and `.pframe-merge.tmp` files in place for recovery.
+PFrame writers take a shared lock and reopen the daily file if rotation moved it before
+the lock was acquired. Maintenance waits for writes already in progress on the rotated file
+before compressing it. New appends can proceed in a separate file, even when their contents
+match earlier events. This requires a local filesystem with `flock` and cooperating writers.
+For consistent reads, refresh the list from `Events::files()` after maintenance if publication
+overlapped the read.
 Retention applies to journal files with an eight-digit date prefix. When forgetting an actor,
 maintenance removes entries that name the actor directly and trims the actor from shared counters.
 

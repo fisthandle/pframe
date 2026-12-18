@@ -21,7 +21,18 @@ niedopasowanego przekierowania. Test przekierowania sprawdza też oryginalny adr
 Testy transakcji Events używają dwóch połączeń SQLite i sprawdzają plik dziennika przed
 commitem i po nim, po rollbacku oraz po wznowieniu zewnętrznego kontekstu `Events::resume()`.
 Testy utrzymania dziennika porównują odczytane wiersze archiwum po scaleniu lub usunięciu
-aktora oraz sprawdzają stan plików po nieudanej podmianie.
+aktora oraz sprawdzają stan plików po nieudanej podmianie. Testy integracyjne zatrzymują
+drugi proces PHP przed publikacją archiwum lub podczas usuwania źródła. Sprawdzają
+odczyt po przerwaniu pracy, równoległe wywołanie i ponowienie po błędzie usuwania.
+Późniejszy wpis identyczny z poprzednim musi pozostać w dzienniku jako osobne zdarzenie.
+Po przerwaniu przywracania źródła dwie nazwy tego samego pliku mają dać jeden odczyt
+i jedną kopię wpisów w archiwum.
+Testy rotacji zatrzymują proces wykonujący `Events::record()` po otwarciu pliku albo
+tuż przed zapisem. Drugi proces archiwizuje dzień. Test sprawdza, czy archiwizator
+czeka na trwający zapis oraz czy po ponownym otwarciu pliku wszystkie wpisy trafiają
+do archiwum dokładnie raz i we właściwej kolejności.
+Proces testowy symuluje też różnych właścicieli plików oraz ponowne użycie numeru
+i-węzła po dwóch rotacjach. Sprawdzamy prawa dostępu do nowego pliku i jego zawartość.
 
 ## Struktura testów u konsumenta
 

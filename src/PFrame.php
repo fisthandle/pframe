@@ -4057,6 +4057,8 @@ namespace PFrame {
         private const MAX_IDS = 5;
         private const POLL_PREFIX = 'pframe-events-poll:';
         private const FORGET_FILE = 'events_forget.pending';
+        private const ARCHIVE_SOURCE = '.pframe-source.tmp';
+        private const ARCHIVE_STAGE = '.pframe-merge.tmp';
 
         private static bool $active = false;
         private static string $source = '';
@@ -4483,8 +4485,16 @@ namespace PFrame {
             $dir = self::dir($dir);
             $files = [];
             for ($day = strtotime($from); $day !== false && $day <= strtotime($to); $day = strtotime('+1 day', $day)) {
+                $base = $dir . date('Ymd', $day) . '_' . $name;
+                // Odłączona partia pozostaje widoczna do chwili publikacji archiwum.
+                if ($name === self::FILE && is_file($base . self::ARCHIVE_STAGE)) {
+                    $source = $base . self::ARCHIVE_SOURCE;
+                    if (is_file($source) && !self::sameFile($base, $source)) {
+                        $files[] = $source;
+                    }
+                }
                 foreach (['', '.gz'] as $suffix) {
-                    $path = $dir . date('Ymd', $day) . '_' . $name . $suffix;
+                    $path = $base . $suffix;
                     if (is_file($path)) {
                         $files[] = $path;
                     }
@@ -4658,36 +4668,75 @@ namespace PFrame {
                 return 'disabled';
             }
             $dir = self::dir($dir);
-            $today ??= date('Ymd');
-            $cutoff = date('Ymd', (int) strtotime($today . ' -' . self::retentionDays() . ' days'));
-            $deleted = $compressed = $forgotten = 0;
+            $lock = false;
             try {
-                [$forget, $keep, $entries] = self::pendingForgets($dir, $today);
-                foreach (self::dayFiles($dir) as $path) {
-                    $day = substr(basename($path), 0, 8);
-                    if ($day >= $today || str_ends_with($path, '.tmp')) {
-                        continue;
-                    }
-                    if ($day < $cutoff) {
-                        if (!@unlink($path) && file_exists($path)) {
-                            throw new \RuntimeException('Cannot delete expired events file ' . basename($path));
-                        }
-                        $deleted++;
-                        continue;
-                    }
-                    $plain = !str_ends_with($path, '.gz');
-                    if ($plain) {
-                        // Archiwum dnia mogło już powstać (późny dopis, nieudane unlink): scal, nie nadpisuj.
-                        $sources = is_file($path . '.gz') ? [$path . '.gz', $path] : [$path];
-                        $forgotten += self::rewrite($sources, $path . '.gz', $forget);
-                        $compressed++;
-                    } elseif ($forget !== [] && self::mentions($path, $forget)) {
-                        $forgotten += self::rewrite([$path], $path, $forget);
-                    }
+                if ($dir === '/') {
+                    throw new \RuntimeException('Missing events directory');
                 }
+                if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+                    throw new \RuntimeException('Cannot create events directory');
+                }
+                // Blokada katalogu nie wymaga pliku zapisywalnego przez różne konta CLI i WWW.
+                $lock = @fopen($dir, 'r');
+                if ($lock === false) {
+                    throw new \RuntimeException('Cannot open events maintenance lock');
+                }
+                if (!@flock($lock, LOCK_EX | LOCK_NB, $busy)) {
+                    if ($busy === 1) {
+                        return 'skipped=busy';
+                    }
+                    throw new \RuntimeException('Cannot lock events maintenance');
+                }
+                return self::maintainLocked($today ?? date('Ymd'), $dir);
             } catch (\Throwable $e) {
                 error_log('[PFrame] Events maintenance failed: ' . $e->getMessage());
                 return 'failed=' . $e::class;
+            } finally {
+                if ($lock !== false) {
+                    fclose($lock);
+                }
+            }
+        }
+
+        private static function maintainLocked(string $today, string $dir): string {
+            $cutoff = date('Ymd', (int) strtotime($today . ' -' . self::retentionDays() . ' days'));
+            $deleted = $compressed = $forgotten = 0;
+            [$forget, $keep, $entries] = self::pendingForgets($dir, $today);
+            // Najpierw dokończ poprzednią partię, zanim zajmiesz nowszy plik z tego dnia.
+            foreach (self::dayFiles($dir, self::ARCHIVE_SOURCE) as $pending) {
+                $day = substr(basename($pending), 0, 8);
+                if ($day >= $today || $day < $cutoff) {
+                    continue;
+                }
+                $path = substr($pending, 0, -strlen(self::ARCHIVE_SOURCE));
+                // Proces przerwany między link i unlink zostawił dwie nazwy tej samej partii.
+                if (self::sameFile($path, $pending)) {
+                    if (!@unlink($pending)) {
+                        throw new \RuntimeException('Cannot detach restored events file ' . basename($pending));
+                    }
+                    continue;
+                }
+                $compressed += (int) is_file($path . self::ARCHIVE_STAGE);
+                $forgotten += self::archiveDay($path, $forget);
+            }
+            foreach (self::dayFiles($dir) as $path) {
+                $day = substr(basename($path), 0, 8);
+                if ($day >= $today) {
+                    continue;
+                }
+                if ($day < $cutoff) {
+                    if (!@unlink($path) && file_exists($path)) {
+                        throw new \RuntimeException('Cannot delete expired events file ' . basename($path));
+                    }
+                    $deleted++;
+                    continue;
+                }
+                if (str_ends_with($path, '_' . self::FILE)) {
+                    $forgotten += self::archiveDay($path, $forget);
+                    $compressed++;
+                } elseif (str_ends_with($path, '.gz') && $forget !== [] && self::mentions($path, $forget)) {
+                    $forgotten += self::rewrite([$path], $path, $forget);
+                }
             }
             $done = array_diff($entries, $keep);
             try {
@@ -4912,26 +4961,59 @@ namespace PFrame {
                 }
                 self::pruneOnce($dir);
                 $path = $dir . date('Ymd') . '_' . self::FILE;
-                $created = !is_file($path);
-                $handle = @fopen($path, 'ab');
-                if ($created && $handle !== false) {
-                    self::shareWithNonRoot($path);
-                }
-                if ($handle === false || @fwrite($handle, $encoded . "\n") === false) {
+                if (!self::appendLine($path, $encoded . "\n")) {
                     error_log('[PFrame] Events write failed: ' . $dir);
-                }
-                if ($handle !== false) {
-                    @fclose($handle);
                 }
             } catch (\Throwable $e) {
                 error_log('[PFrame] Events write failed: ' . $e::class);
             }
         }
 
-        private static function shareWithNonRoot(string $path): void {
-            if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
-                @chmod($path, 0666);
+        private static function appendLine(string $path, string $line): bool {
+            $unverified = null;
+            while (true) {
+                $before = self::runningAsRoot() ? @fileinode($path) : null;
+                $handle = @fopen($path, 'ab');
+                if ($handle === false) {
+                    return false;
+                }
+                try {
+                    // Po rotacji nowy plik mógł już utworzyć inny użytkownik.
+                    if ($before !== null) {
+                        clearstatcache();
+                        $current = @stat($path);
+                        if ($current !== false && $current['uid'] === 0 && $current['ino'] !== $before) {
+                            @chmod($path, 0666);
+                        }
+                    }
+                    if (!@flock($handle, LOCK_SH)) {
+                        return false;
+                    }
+                    // Między otwarciem a blokadą plik mógł zmienić nazwę.
+                    clearstatcache();
+                    $stat = fstat($handle);
+                    if ($stat === false) {
+                        return false;
+                    }
+                    if (@fileinode($path) === $stat['ino']) {
+                        return @fwrite($handle, $line) === strlen($line);
+                    }
+                    // Przerwij przy trwałym błędzie stat, ale nie po ponownym użyciu
+                    // numeru i-węzła dla kolejnej odłączonej partii.
+                    if ($unverified === $stat['ino']
+                        && @fileinode($path . self::ARCHIVE_SOURCE) !== $stat['ino']
+                        && (fstat($handle)['nlink'] ?? null) !== 0) {
+                        return false;
+                    }
+                    $unverified = $stat['ino'];
+                } finally {
+                    @fclose($handle);
+                }
             }
+        }
+
+        private static function runningAsRoot(): bool {
+            return function_exists('posix_geteuid') && posix_geteuid() === 0;
         }
 
         private static function pruneOnce(string $dir): void {
@@ -4944,7 +5026,9 @@ namespace PFrame {
             if (@file_get_contents($marker) === $today || @file_put_contents($marker, $today, LOCK_EX) === false) {
                 return;
             }
-            self::shareWithNonRoot($marker);
+            if (self::runningAsRoot()) {
+                @chmod($marker, 0666);
+            }
             $cutoff = date('Ymd', (int) strtotime($today . ' -' . self::retentionDays() . ' days'));
             foreach (self::dayFiles($dir) as $path) {
                 if (substr(basename($path), 0, 8) < $cutoff) {
@@ -4954,8 +5038,8 @@ namespace PFrame {
         }
 
         /** @return list<string> pliki dziennika z prefiksem daty YYYYMMDD */
-        private static function dayFiles(string $dir): array {
-            return glob($dir . str_repeat('[0-9]', 8) . '_' . self::FILE . '*') ?: [];
+        private static function dayFiles(string $dir, string $suffix = '*'): array {
+            return glob($dir . str_repeat('[0-9]', 8) . '_' . self::FILE . $suffix) ?: [];
         }
 
         /** @param list<string> $actors */
@@ -4968,6 +5052,72 @@ namespace PFrame {
                 }
             }
             return false;
+        }
+
+        private static function sameFile(string $path, string $source): bool {
+            $inode = @fileinode($path);
+            return $inode !== false && $inode === @fileinode($source);
+        }
+
+        private static function waitForWriters(string $source): void {
+            $handle = @fopen($source, 'rb');
+            if ($handle === false) {
+                throw new \RuntimeException('Cannot open events batch ' . basename($source));
+            }
+            try {
+                // Po odłączeniu tylko rozpoczęte już zapisy mogą trafić do tej partii.
+                if (!@flock($handle, LOCK_EX)) {
+                    throw new \RuntimeException('Cannot lock events batch ' . basename($source));
+                }
+            } finally {
+                fclose($handle);
+            }
+        }
+
+        /** @param list<string> $actors */
+        private static function archiveDay(string $path, array $actors): int {
+            $source = $path . self::ARCHIVE_SOURCE;
+            $stage = $path . self::ARCHIVE_STAGE;
+            $archive = $path . '.gz';
+            // Odłącz partię przed odczytem. Późniejsze dopiski dostają własny plik.
+            if (!is_file($source)) {
+                // Znacznik po przerwanym przebiegu może należeć do innego użytkownika.
+                if (!file_exists($stage)) {
+                    @touch($stage);
+                }
+                if (!is_file($stage)) {
+                    throw new \RuntimeException('Cannot prepare events archive ' . basename($path));
+                }
+                if (!@rename($path, $source)) {
+                    @unlink($stage);
+                    throw new \RuntimeException('Cannot move events file ' . basename($path));
+                }
+            }
+            // Dopóki istnieje $stage, poprzedni przebieg nie opublikował tej partii.
+            // Atomowa podmiana usuwa $stage, więc po niej ponawiamy tylko sprzątanie.
+            $removed = 0;
+            if (is_file($stage)) {
+                try {
+                    self::waitForWriters($source);
+                    $sources = is_file($archive) ? [$archive, $source] : [$source];
+                    $removed = self::rewrite($sources, $stage, $actors);
+                    if (!@rename($stage, $archive)) {
+                        throw new \RuntimeException('Cannot replace events archive ' . basename($path));
+                    }
+                } catch (\Throwable $e) {
+                    // link nigdy nie nadpisze równoległego dopisku pod pierwotną nazwą.
+                    if (@link($source, $path) && @unlink($source)) {
+                        @unlink($stage);
+                    }
+                    throw $e;
+                }
+            } elseif (file_exists($stage) || !is_file($archive)) {
+                throw new \RuntimeException('Cannot verify events archive for ' . basename($source));
+            }
+            if (!@unlink($source) && file_exists($source)) {
+                throw new \RuntimeException('Cannot delete compressed events file ' . basename($source));
+            }
+            return $removed;
         }
 
         /**
@@ -5002,11 +5152,6 @@ namespace PFrame {
                 }
                 @unlink($tmp);
                 throw $e;
-            }
-            foreach ($sources as $source) {
-                if ($source !== $target && !@unlink($source) && file_exists($source)) {
-                    throw new \RuntimeException('Cannot delete compressed events file ' . basename($source));
-                }
             }
             return $removed;
         }
