@@ -2200,7 +2200,9 @@ namespace PFrame {
 
             if (PHP_SAPI !== 'cli') {
                 // Komunikat wypisany przez PHP ujawnia ścieżki i wysyła status 200, zanim powstanie strona błędu.
+                // Bez php.ini PHP tylko wyświetla błędy, więc samo ukrycie zgubiłoby je bez śladu.
                 ini_set('display_errors', '0');
+                ini_set('log_errors', '1');
             }
             register_shutdown_function(static function (): void {
                 $error = error_get_last();

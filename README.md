@@ -393,7 +393,8 @@ Notes:
   headers and `X-Request-ID` are added. Nothing is appended if output has already been sent. In CLI
   only a short text is printed
 - outside CLI `App` turns off `display_errors`, because a message printed by PHP discloses paths and
-  goes out with status 200. During development use `debug` >= 3 and the PHP error log
+  goes out with status 200, and turns on `log_errors`, so nothing is lost. During development use
+  `debug` >= 3 and the PHP error log
 - for a fatal error the custom handler gets `HttpException(500)` whose previous exception is an
   `\ErrorException`. The application may be only partly bootstrapped, `$_SESSION` changes may not be
   saved, and the handler must not call `exit`; if it throws, the default page is sent

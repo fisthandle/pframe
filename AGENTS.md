@@ -40,7 +40,7 @@ Jednoplikowy mikroframework PHP 8.4+ bez zależności runtime, kopiowany do kons
 - Zapis niezmienionych danych bez trafionego `read()` (nowe ID, wiersz przeterminowany przy odczycie, `updateTimestamp()` bez `read()`) sprawdza aktualność wiersza w samej instrukcji SQL: aktywny wiersz dostaje tylko nowy `stamp`, przeterminowany jest zastępowany w całości, a brakujący powstaje.
 - `run()` i `sendAndExit()` zamykają sesję przed wysłaniem odpowiedzi, więc zapis do `$_SESSION` w callbacku `SseResponse` ani w shutdown handlerze nie jest utrwalany.
 - Fatal i wyjątek przed `run()` obsługuje shutdown: najpierw log, zamknięcie sesji i zdarzenie, potem odpowiedź przez handler z `setErrorPageHandler()`, na końcu trace (po OOM może się nie zmieścić w pamięci), więc handler nie może wołać `exit` ani zakładać pełnego bootstrapu.
-- `App` poza CLI wyłącza `display_errors`, także włączone w lokalnym `php.ini`; w dev ustaw `debug` na 3 i czytaj log PHP. Błąd przed `new App()` nadal zależy od `php.ini` konsumenta.
+- `App` poza CLI wyłącza `display_errors` i włącza `log_errors`, także wbrew lokalnemu `php.ini`; w dev ustaw `debug` na 3 i czytaj log PHP. Błąd przed `new App()` nadal zależy od `php.ini` konsumenta, a bez tego pliku FrankenPHP pokazuje błędy i ich nie loguje.
 - We wpisach 5xx i `Fatal error` klucz `message` musi być pierwszy, a tekst `ERROR Fatal error` bez zmian: czyta je `/home/pawel/dev/infra/scripts/watchdog-audit.sh`.
 - `TickTask::command()` uruchamia przez shell (`;` i `&&` działają): tylko stałe komendy albo `escapeshellarg()`.
 - CSP wymaga `style-src 'unsafe-inline'` (strony błędów, DebugBar); skryptów bez `unsafe-inline`.

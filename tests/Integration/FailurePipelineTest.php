@@ -9,7 +9,7 @@ use PHPUnit\Framework\Attributes\{DataProvider, TestWith};
 final class FailurePipelineTest extends HttpServerTestCase {
     protected const string ROUTER = 'failure-router.php';
     /** Wartości, które PHP ma bez php.ini; APCu włącza agregację zdarzeń z `aggregate_routes`. */
-    protected const array INI = ['-d', 'display_errors=1', '-d', 'log_errors=1', '-d', 'apc.enabled=1'];
+    protected const array INI = ['-d', 'display_errors=1', '-d', 'log_errors=0', '-d', 'apc.enabled=1'];
 
     /** @return array<string, array{string, ?string, string}> ścieżka, wzorzec trasy, fragment komunikatu w logu */
     public static function fatalPaths(): array {
