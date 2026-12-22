@@ -5064,7 +5064,7 @@ namespace PFrame {
                     // nowego pliku, bo ext4 po rotacji potrafi użyć go ponownie.
                     if (self::runningAsRoot()) {
                         clearstatcache();
-                        $current = @stat($path);
+                        $current = @lstat($path); // dowiązanie nie może wskazać cudzego pliku do chmod
                         if ($current !== false && $current['uid'] === 0 && $current['size'] === 0) {
                             @chmod($path, 0666);
                         }

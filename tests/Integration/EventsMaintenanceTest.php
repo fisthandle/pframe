@@ -128,9 +128,10 @@ class EventsMaintenanceTest extends TestCase {
 
     #[TestWith(['root', 0666], 'rotacja tuż przed otwarciem pliku przez roota')]
     #[TestWith(['other', 0600], 'root zachowuje prawa pliku utworzonego przez innego użytkownika')]
+    #[TestWith(['link', 0600], 'root nie zmienia praw pliku wskazanego dowiązaniem')]
     #[TestWith(['reused', null], 'ponowne użycie numeru i-węzła po dwóch rotacjach')]
     public function testAppendAfterRotationPreservesEntryAndPermissions(string $scenario, ?int $mode): void {
-        if ($scenario === 'other') {
+        if (in_array($scenario, ['other', 'link'], true)) {
             $this->assertStringContainsString('compressed=1', Events::maintain('20261021'));
         }
         $command = [PHP_BINARY, dirname(__DIR__) . '/fixtures/events-rotation.php', $this->dir, $scenario];

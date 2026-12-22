@@ -36,6 +36,10 @@ function fopen(string $path, string $mode) {
     } elseif ($argv[2] === 'other' && $opened === 1) {
         touch($path);
         chmod($path, 0600);
+    } elseif ($argv[2] === 'link' && $opened === 1) {
+        touch($path . '.target');
+        chmod($path . '.target', 0600);
+        symlink($path . '.target', $path);
     }
     $handle = \fopen($path, $mode);
     if ($argv[2] === 'reused' && $opened <= 2) {
@@ -53,13 +57,13 @@ function function_exists(string $name): bool {
 }
 
 function posix_geteuid(): int {
-    return in_array($GLOBALS['argv'][2], ['root', 'other'], true) ? 0 : 33;
+    return in_array($GLOBALS['argv'][2], ['root', 'other', 'link'], true) ? 0 : 33;
 }
 
-function stat(string $path): array|false {
-    $stat = \stat($path);
+function lstat(string $path): array|false {
+    $stat = \lstat($path);
     if ($stat !== false) {
-        $stat['uid'] = $GLOBALS['argv'][2] === 'root' ? 0 : 33;
+        $stat['uid'] = $GLOBALS['argv'][2] === 'other' ? 33 : 0;
     }
     return $stat;
 }
