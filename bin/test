@@ -186,13 +186,13 @@ run_coverage() {
     mkdir -p build/coverage
 
     if coverage_driver_available; then
-        run_step "Coverage report" env XDEBUG_MODE=coverage php -d apc.enable_cli=0 vendor/bin/phpunit --testsuite Unit,Integration,Contracts --coverage-text --coverage-clover build/coverage/clover.xml --coverage-html build/coverage/html
+        run_step "Coverage report" env XDEBUG_MODE=coverage php -d apc.enable_cli=0 -d memory_limit=512M vendor/bin/phpunit --testsuite Unit,Integration,Contracts --coverage-text --coverage-clover build/coverage/clover.xml --coverage-html build/coverage/html
         run_step "Coverage threshold" check_coverage_threshold
         return
     fi
 
     if [[ "${PFRAME_FORCE_NO_COVERAGE:-0}" != "1" ]] && command -v phpdbg >/dev/null 2>&1; then
-        run_step "Coverage report" phpdbg -d apc.enable_cli=0 -qrr vendor/bin/phpunit --testsuite Unit,Integration,Contracts --coverage-text --coverage-clover build/coverage/clover.xml --coverage-html build/coverage/html
+        run_step "Coverage report" phpdbg -d apc.enable_cli=0 -d memory_limit=512M -qrr vendor/bin/phpunit --testsuite Unit,Integration,Contracts --coverage-text --coverage-clover build/coverage/clover.xml --coverage-html build/coverage/html
         run_step "Coverage threshold" check_coverage_threshold
         return
     fi

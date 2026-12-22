@@ -29,8 +29,9 @@ abstract class HttpServerTestCase extends TestCase {
                 $env[$var] = $val;
             }
         }
+        // JIT razem z Xdebugiem ostrzega przy starcie serwera, a testy wymagają logu bez ostrzeżeń.
         $this->server = proc_open(
-            [PHP_BINARY, '-d', 'output_buffering=0', '-d', 'session.name=SID', ...static::INI,
+            [PHP_BINARY, '-d', 'opcache.jit=disable', '-d', 'output_buffering=0', '-d', 'session.name=SID', ...static::INI,
                 '-S', '127.0.0.1:0', dirname(__DIR__) . '/fixtures/' . static::ROUTER],
             [0 => ['file', '/dev/null', 'r'], 1 => ['file', '/dev/null', 'w'], 2 => ['file', $this->serverLog, 'a']],
             $pipes, $this->dir, $env,
