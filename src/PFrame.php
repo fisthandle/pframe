@@ -5055,17 +5055,17 @@ namespace PFrame {
         private static function appendLine(string $path, string $line): bool {
             $unverified = null;
             while (true) {
-                $before = self::runningAsRoot() ? @fileinode($path) : null;
                 $handle = @fopen($path, 'ab');
                 if ($handle === false) {
                     return false;
                 }
                 try {
-                    // Po rotacji nowy plik mógł już utworzyć inny użytkownik.
-                    if ($before !== null) {
+                    // Do pustego pliku roota musi móc dopisać też aplikacja. Numer i-węzła nie wskaże
+                    // nowego pliku, bo ext4 po rotacji potrafi użyć go ponownie.
+                    if (self::runningAsRoot()) {
                         clearstatcache();
                         $current = @stat($path);
-                        if ($current !== false && $current['uid'] === 0 && $current['ino'] !== $before) {
+                        if ($current !== false && $current['uid'] === 0 && $current['size'] === 0) {
                             @chmod($path, 0666);
                         }
                     }
