@@ -65,6 +65,7 @@ return [
     ],
     'max_request_body_bytes' => 8_388_608, // zwykłe body; przekroczenie zwraca 413 przed dispatchem
     // 'max_multipart_body_bytes' => 33_554_432, // opcjonalnie; bez wpisu dziedziczy limit powyżej
+    'warnings_log' => true, // domyślnie włączony osobny plik ostrzeżeń PHP (YYYYMMDD_php_warnings.log)
     'performance' => [
         'server_timing' => false, // true lokalnie: metryki w DevTools/HTTP
         'slow_ms' => 70,          // 0 wyłącza log wolnych requestów
@@ -200,6 +201,15 @@ parameters and growing a per-request SQL log in production.
 `Log::init($dir, $minLevel, $filePeriod)` writes framework messages to `<period>_app.log`. The period
 is a `date()` format and defaults to `Y` (one file per year); pass `'y.m'` for monthly files, for
 example to share one file with an application logger that rotates monthly.
+
+PHP warnings, notices and deprecations go to a separate `YYYYMMDD_php_warnings.log` in the same
+directory, not to the client (only the `debug` >= 3 error page shows the cause of a 500). Each place
+in the code (level, file and line) is written once a day, with the message and the request that
+reached it first, so the file stays small and reads as a to-do list. A mask such as
+`E_ALL & ~E_DEPRECATED` does not hide anything from this file; `@` and `error_reporting(0)` do.
+Turn it off with `warnings_log=false`. Without `Log::init()` nothing is written there. Outside
+`handle()`, CLI scripts keep PHP's own reporting, and the application's own `set_error_handler()`
+takes precedence.
 
 Set `performance.trace=true` to append one JSON record per request to `YYYYMMDD_perf.jsonl` in the
 directory configured with `Log::init()` (or to PHP's error log if no directory was configured).
@@ -392,6 +402,9 @@ Notes:
   through stages 2-4 at PHP shutdown: buffered output is discarded, the status is 500, and security
   headers and `X-Request-ID` are added. Nothing is appended if output has already been sent. In CLI
   only a short text is printed
+- a warning or notice enabled in `error_reporting` and raised inside `handle()` becomes an
+  `\ErrorException` and ends with status 500; a deprecation never does. Outside `handle()` neither
+  interrupts the request, and warnings also stay in the PHP error log
 - outside CLI `App` turns off `display_errors`, because a message printed by PHP discloses paths and
   goes out with status 200, and turns on `log_errors`, so nothing is lost. During development use
   `debug` >= 3 and the PHP error log

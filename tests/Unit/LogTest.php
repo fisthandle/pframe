@@ -59,6 +59,32 @@ class LogTest extends TestCase {
         $this->assertStringContainsString('"line":12', $content);
     }
 
+    public function testPhpWarningIsWrittenOncePerPlaceAndLevel(): void {
+        error_clear_last();
+        $this->assertTrue(Log::phpWarning(E_WARNING, "first \xC5", '/app/a.php', 1));
+        $this->assertNull(error_get_last());
+        $this->assertTrue(Log::phpWarning(E_USER_WARNING, 'same place', '/app/a.php', 1));
+        $this->assertTrue(Log::phpWarning(E_WARNING, 'other line', '/app/a.php', 12));
+        $this->assertTrue(Log::phpWarning(E_NOTICE, str_repeat('x', 5000), '/app/a.php', 1));
+
+        $content = (string) file_get_contents($this->tmpDir . '/' . date('Ymd') . '_php_warnings.log');
+        $this->assertSame(3, substr_count($content, "\n"));
+        $this->assertStringContainsString('WARNING {"file":"\/app\/a.php","line":1,"message":"first', $content);
+        $this->assertStringContainsString('"line":12,"message":"other line"', $content);
+        $this->assertStringContainsString('NOTICE {', $content);
+        $this->assertStringNotContainsString('same place', $content);
+        $this->assertLessThan(1000, strlen($content));
+    }
+
+    public function testPhpWarningReportsThatItWasNotWritten(): void {
+        file_put_contents($this->tmpDir . '/file', '');
+        Log::init($this->tmpDir . '/file/logs');
+        $this->assertFalse(Log::phpWarning(E_WARNING, 'lost', '/app/a.php', 1));
+
+        $this->restoreLogState(null, 1);
+        $this->assertFalse(Log::phpWarning(E_WARNING, 'lost', '/app/a.php', 1));
+    }
+
     public function testOtherLogLevelsAndManualFileWrite(): void {
         Log::trace('t');
         Log::error('e');

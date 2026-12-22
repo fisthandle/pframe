@@ -1013,6 +1013,7 @@ namespace PFrame {
         private ?array $securityHeaders = null;
 
         private const int FATAL_MEMORY_RESERVE_BYTES = 33_554_432;
+        private const int UNSILENCEABLE_ERRORS = E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR;
         private const string SERVER_ERROR_MESSAGE = 'Wystąpił błąd serwera.';
         private const HTTP_STATUS_TEXT = [
             400 => 'Bad Request',
@@ -2175,13 +2176,7 @@ namespace PFrame {
         }
 
         private function withErrorHandler(callable $callback): Response {
-            set_error_handler(function (int $severity, string $message, string $file, int $line): bool {
-                // Po fatalu i exit() PHP pomija finally, więc handler zostaje aktywny do końca shutdownu.
-                if (!$this->handling || !(error_reporting() & $severity)) {
-                    return false;
-                }
-                throw new \ErrorException($message, 0, $severity, $file, $line);
-            });
+            set_error_handler($this->handlePhpError(...));
             $wasHandling = $this->handling;
             $this->handling = true;
 
@@ -2191,6 +2186,23 @@ namespace PFrame {
                 $this->handling = $wasHandling;
                 restore_error_handler();
             }
+        }
+
+        /** Zwraca `false`, gdy ostrzeżenie ma jeszcze trafić do natywnego logu PHP. */
+        private function handlePhpError(int $severity, string $message, string $file, int $line): bool {
+            $enabled = error_reporting();
+            // `@` zostawia włączone tylko błędy fatalne; typ wyłączony w php.ini nadal trafia do pliku ostrzeżeń.
+            if (!($enabled & ($severity | ~self::UNSILENCEABLE_ERRORS))) {
+                return false;
+            }
+            $deprecated = $severity === E_DEPRECATED || $severity === E_USER_DEPRECATED;
+            $logged = $this->config('warnings_log', true) === true
+                && Log::phpWarning($severity, $message, $file, $line, $this->requestContext());
+            // Po fatalu i exit() PHP pomija finally, więc handler zostaje aktywny do końca shutdownu.
+            if ($this->handling && !$deprecated && ($enabled & $severity)) {
+                throw new \ErrorException($message, 0, $severity, $file, $line);
+            }
+            return $deprecated && $logged;
         }
 
         private function registerErrorHandlers(): void {
@@ -2203,6 +2215,9 @@ namespace PFrame {
                 // Bez php.ini PHP tylko wyświetla błędy, więc samo ukrycie zgubiłoby je bez śladu.
                 ini_set('display_errors', '0');
                 ini_set('log_errors', '1');
+                if (set_error_handler($this->handlePhpError(...)) !== null) {
+                    restore_error_handler(); // własny handler aplikacji ma pierwszeństwo
+                }
             }
             register_shutdown_function(static function (): void {
                 $error = error_get_last();
@@ -4050,12 +4065,16 @@ namespace PFrame {
             'warn' => 7,
             'error' => 9,
         ];
+        private const int JSON_FLAGS = JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR;
 
         private static ?string $basePath = null;
 
         private static int $minLevel = 5;
 
         private static string $filePeriod = 'Y';
+
+        /** @var array<string, array<string, true>> plik dnia => miejsca już w nim zapisane */
+        private static array $warnedPlaces = [];
 
         /** @param string $filePeriod date() format of the log file prefix, e.g. 'y.m' for monthly files */
         public static function init(string $basePath, int $minLevel = 5, string $filePeriod = 'Y'): void {
@@ -4102,15 +4121,51 @@ namespace PFrame {
                 throw new \InvalidArgumentException('Invalid log filename: ' . $filename);
             }
 
-            if (!is_dir(self::$basePath)) {
-                @mkdir(self::$basePath, 0755, true);
-            }
-
-            $path = self::$basePath . '/' . date($daily ? 'Ymd' : self::$filePeriod) . '_' . $filename;
+            $path = self::path(self::$basePath, date($daily ? 'Ymd' : self::$filePeriod) . '_' . $filename);
             $written = @file_put_contents($path, ($prefixTimestamp ? date('[Y-m-d H:i:s] ') : '') . $message . "\n", FILE_APPEND | LOCK_EX);
             if ($written === false) {
                 error_log('[PFrame] Log write failed (' . $path . '): ' . $message);
             }
+        }
+
+        /**
+         * Zapisuje ostrzeżenie PHP w `YYYYMMDD_php_warnings.log`, każde miejsce w kodzie raz na dobę, więc plik nie rośnie z ruchem.
+         * @param array<string, mixed> $ctx
+         * @return bool czy miejsce jest w pliku; `false` także bez katalogu z `Log::init()`
+         */
+        public static function phpWarning(int $severity, string $message, string $file, int $line, array $ctx = []): bool {
+            if (self::$basePath === null) {
+                return false;
+            }
+            $level = match ($severity) {
+                E_DEPRECATED, E_USER_DEPRECATED => 'DEPRECATED',
+                E_NOTICE, E_USER_NOTICE => 'NOTICE',
+                E_WARNING, E_USER_WARNING => 'WARNING',
+                default => 'ERROR',
+            };
+            $place = '] ' . $level . ' ' . substr((string) json_encode(['file' => $file, 'line' => $line], self::JSON_FLAGS), 0, -1) . ',';
+            $path = self::path(self::$basePath, date('Ymd') . '_php_warnings.log');
+            if (!isset(self::$warnedPlaces[$path])) {
+                self::$warnedPlaces = [$path => []];
+            }
+            if (!isset(self::$warnedPlaces[$path][$place])) {
+                // Bez is_file() brak pliku nadpisałby error_get_last(), z którego korzysta obsługa błędów fatalnych.
+                if (!is_file($path) || !str_contains((string) @file_get_contents($path), $place)) {
+                    $entry = date('[Y-m-d H:i:s') . $place . substr((string) json_encode(['message' => mb_substr($message, 0, 500), ...$ctx], self::JSON_FLAGS), 1) . "\n";
+                    if (@file_put_contents($path, $entry, FILE_APPEND | LOCK_EX) === false) {
+                        return false;
+                    }
+                }
+                self::$warnedPlaces[$path][$place] = true;
+            }
+            return true;
+        }
+
+        private static function path(string $dir, string $filename): string {
+            if (!is_dir($dir)) {
+                @mkdir($dir, 0755, true);
+            }
+            return $dir . '/' . $filename;
         }
 
         /** @param array<string, mixed> $ctx */
@@ -4121,7 +4176,7 @@ namespace PFrame {
 
             $line = strtoupper($level) . ' ' . $msg;
             if ($ctx !== []) {
-                $line .= ' ' . json_encode($ctx, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
+                $line .= ' ' . json_encode($ctx, self::JSON_FLAGS);
             }
 
             self::toFile('app.log', $line);

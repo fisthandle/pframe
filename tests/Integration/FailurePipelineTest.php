@@ -144,6 +144,66 @@ final class FailurePipelineTest extends HttpServerTestCase {
         $this->assertStringContainsString('late warning', (string) file_get_contents($this->serverLog));
     }
 
+    #[TestWith(['mask=' . E_ALL])]
+    #[TestWith(['mask=' . (E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED)])]
+    #[TestWith(['handler=after'])]
+    public function testDeprecationGoesOnlyToTheWarningsFileOnceADay(string $query): void {
+        [$body, $headers] = $this->request('/deprecated/7?' . $query, 200);
+        $this->assertSame('works', $body);
+        $this->assertSame('works', $this->request('/deprecated/8?' . $query, 200)[0]);
+
+        $lines = explode("\n", trim($this->fileContent('_php_warnings.log')));
+        $this->assertCount(1, $lines);
+        $this->assertMatchesRegularExpression('/^\[[\d: -]{19}\] DEPRECATED \{/', $lines[0]);
+        $entry = json_decode(explode(' DEPRECATED ', $lines[0], 2)[1], true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame(
+            [dirname(__DIR__) . '/fixtures/failure-router.php', 'Old call 0', $headers['x-request-id'], 'GET', '/deprecated/{id}'],
+            [$entry['file'], $entry['message'], $entry['request_id'], $entry['method'], $entry['route']],
+        );
+        $this->assertStringNotContainsString('Old call', (string) file_get_contents($this->serverLog));
+    }
+
+    public function testWarningBeforeRunIsLoggedButNeverSentToTheClient(): void {
+        $this->assertSame('works', $this->request('/early', 200)[0]);
+
+        $lines = explode("\n", trim($this->fileContent('_php_warnings.log')));
+        $this->assertCount(2, $lines);
+        $this->assertStringContainsString('] WARNING {', $lines[0]);
+        $this->assertStringContainsString('"message":"Early warning\\n[forged] entry"', $lines[0]);
+        $this->assertStringContainsString('"path":"\/early"', $lines[0]);
+        $phpLog = (string) file_get_contents($this->serverLog);
+        $this->assertStringContainsString('PHP Warning:  Early warning', $phpLog);
+        $this->assertStringNotContainsString('Silenced', $phpLog . implode('', $lines));
+    }
+
+    #[TestWith(['before'])]
+    #[TestWith(['after'])]
+    public function testApplicationHandlerKeepsWarningsRaisedBeforeRun(string $installed): void {
+        $this->assertSame('works', $this->request('/early?handler=' . $installed, 200)[0]);
+
+        $appHandler = (string) file_get_contents($this->dir . '/app-handler');
+        $this->assertStringContainsString('Early warning', $appHandler);
+        $this->assertStringNotContainsString('Old call', $appHandler);
+        $this->assertStringNotContainsString('Early warning', $this->fileContent('_php_warnings.log'));
+    }
+
+    public function testWarningInControllerIsRecordedAndHiddenBehindTheErrorPage(): void {
+        [$body] = $this->request('/warning', 500);
+
+        $this->assertStringNotContainsString('Warning in a controller', $body);
+        $this->assertStringContainsString('"message":"Warning in a controller"', $this->fileContent('_php_warnings.log'));
+        $this->assertSame('Warning in a controller', $this->logContext('HTTP 500')['message']);
+    }
+
+    public function testDisabledWarningsFileLeavesWarningsInThePhpLog(): void {
+        $this->assertSame('works', $this->request('/early?warnings_log=0', 200)[0]);
+
+        $this->assertSame([], glob($this->dir . '/*_php_warnings.log'));
+        $phpLog = (string) file_get_contents($this->serverLog);
+        $this->assertStringContainsString('PHP Warning:  Early warning', $phpLog);
+        $this->assertStringContainsString('PHP Deprecated:  Old call 0', $phpLog);
+    }
+
     /** @return array<string, mixed> */
     private function logContext(string $title): array {
         $prefix = 'ERROR ' . $title . ' ';
