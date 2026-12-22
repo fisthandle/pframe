@@ -51,6 +51,14 @@ class LogTest extends TestCase {
         $this->assertStringContainsString('WARN', (string) $content);
     }
 
+    public function testContextThatIsNotCleanJsonIsKept(): void {
+        Log::error('broken', ['message' => "Duplicate entry 'za\xC5'", 'ratio' => INF, 'line' => 12]);
+
+        $content = (string) file_get_contents((glob($this->tmpDir . '/*app.log') ?: [''])[0]);
+        $this->assertStringContainsString("Duplicate entry 'za", $content);
+        $this->assertStringContainsString('"line":12', $content);
+    }
+
     public function testOtherLogLevelsAndManualFileWrite(): void {
         Log::trace('t');
         Log::error('e');

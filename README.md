@@ -211,7 +211,8 @@ contain the SQL passed to `Db`, execution and fetch times, and row counts; bound
 are not expanded. `db.log_queries` does not need to be enabled. For `run()` and `runWorkerRequest()`,
 the trace also includes response sending (including SSE callbacks), the final status, and session
 closing and its SQL. Direct `handle()` calls have no send lifecycle and are logged after response
-generation. Early `sendAndExit()` is logged at PHP shutdown. Nested event durations overlap, so they
+generation. Early `sendAndExit()` and PHP fatal errors, including failures before `run()`, are logged
+at PHP shutdown. Nested event durations overlap, so they
 should not be added together. Rotate and
 compress the JSONL file according to the application's traffic and retention policy.
 
@@ -387,6 +388,19 @@ $app->setErrorPageHandler(function (
 Notes:
 - original exception headers (e.g. `Allow` for 405) are preserved in fallbacks
 - unhandled `\Throwable` is logged and routed through the same HTTP error pipeline as `HttpException(500)`
+- PHP fatal errors (memory limit, time limit, an exception thrown before `run()`, e.g. no database) go
+  through stages 2-4 at PHP shutdown: buffered output is discarded, the status is 500, and security
+  headers and `X-Request-ID` are added. Nothing is appended if output has already been sent. In CLI
+  only a short text is printed
+- outside CLI `App` turns off `display_errors`, because a message printed by PHP discloses paths and
+  goes out with status 200. During development use `debug` >= 3 and the PHP error log
+- for a fatal error the custom handler gets `HttpException(500)` whose previous exception is an
+  `\ErrorException`. The application may be only partly bootstrapped, `$_SESSION` changes may not be
+  saved, and the handler must not call `exit`; if it throws, the default page is sent
+- the log entry of a 5xx response or a fatal error contains `message`, `file`, `line`, `request_id` (the
+  same as in the response header, trace and event journal), `method` and `route` (`path` when no route
+  matched). Exceptions caught by `handle()` also have `exception` (class) and `trace`: up to five
+  `file:line` calls outside `PFrame.php`, without arguments, so a failed query points to application code
 
 ### Trusted Proxies
 

@@ -552,7 +552,10 @@ namespace PFrame {
                 throw new \RuntimeException('Response file is not readable: ' . $this->filePath);
             }
 
-            http_response_code($this->status);
+            // Po fatalu PHP samo ustawia status 500, a ponowne ustawienie daje od PHP 8.5 ostrzeżenie.
+            if (http_response_code() !== $this->status) {
+                http_response_code($this->status);
+            }
             foreach ($this->headers as $name => $value) {
                 header($name . ': ' . $value);
             }
@@ -1009,6 +1012,8 @@ namespace PFrame {
         /** @var array<string, string|null>|null */
         private ?array $securityHeaders = null;
 
+        private const int FATAL_MEMORY_RESERVE_BYTES = 33_554_432;
+        private const string SERVER_ERROR_MESSAGE = 'Wystąpił błąd serwera.';
         private const HTTP_STATUS_TEXT = [
             400 => 'Bad Request',
             401 => 'Unauthorized',
@@ -1754,14 +1759,12 @@ namespace PFrame {
             }
 
             if ($e->statusCode >= 500) {
-                $cause = $e->getPrevious() ?? $e;
-                Log::error("HTTP {$e->statusCode}", [
-                    'message' => $cause->getMessage(),
-                    'file' => $cause->getFile(),
-                    'line' => $cause->getLine(),
-                ]);
+                Log::error("HTTP {$e->statusCode}", $this->exceptionContext($e->getPrevious() ?? $e));
             }
+            return $this->errorResponse($e, $request);
+        }
 
+        private function errorResponse(HttpException $e, Request $request): Response {
             if ($this->errorPageHandler !== null) {
                 try {
                     $response = ($this->errorPageHandler)($e, $request, $this);
@@ -1769,11 +1772,7 @@ namespace PFrame {
                         return $response;
                     }
                 } catch (\Throwable $handlerError) {
-                    Log::error('Error page handler failed', [
-                        'message' => $handlerError->getMessage(),
-                        'file' => $handlerError->getFile(),
-                        'line' => $handlerError->getLine(),
-                    ]);
+                    Log::error('Error page handler failed', $this->exceptionContext($handlerError));
                 }
             }
 
@@ -1810,13 +1809,65 @@ namespace PFrame {
             return $this->handleHttpException(new HttpException(500, $message, $e), $request);
         }
 
+        /** @return array<string, mixed> `message` zostaje pierwszym kluczem, bo czyta go monitoring logów */
+        private function exceptionContext(\Throwable $e): array {
+            $calls = [];
+            foreach ($e->getTrace() as $frame) {
+                if (count($calls) === 5) {
+                    break;
+                }
+                if (isset($frame['file'], $frame['line']) && $frame['file'] !== __FILE__) {
+                    $calls[] = $frame['file'] . ':' . $frame['line'];
+                }
+            }
+            return [
+                'message' => $e->getMessage(),
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+                'exception' => $e::class,
+                ...$this->requestContext(),
+                'trace' => $calls,
+            ];
+        }
+
+        /** @return array<string, string|null> */
+        private function requestContext(): array {
+            if (PHP_SAPI === 'cli' && $this->traceRequest === null) {
+                return [];
+            }
+            $target = $this->requestTarget();
+            $route = $this->matchedRoute['pattern'] ?? null;
+            $context = ['request_id' => $this->performance->requestId(), 'method' => $target['method'], 'route' => $route];
+            if ($route === null) {
+                $context['path'] = Events::safePath($target['path']);
+            }
+            return $context;
+        }
+
+        /** @return array{method: string, path: string} */
+        private function requestTarget(): array {
+            if ($this->traceRequest !== null) {
+                return ['method' => $this->traceRequest->method, 'path' => $this->traceRequest->path];
+            }
+            $method = $_SERVER['REQUEST_METHOD'] ?? null;
+            $uri = $_SERVER['REQUEST_URI'] ?? null;
+            $path = is_string($uri) ? parse_url($uri, PHP_URL_PATH) : null;
+            return [
+                'method' => is_string($method) ? strtoupper($method) : 'UNKNOWN',
+                'path' => is_string($path) ? $path : '/',
+            ];
+        }
+
         private function renderDefaultErrorPage(HttpException $e): string {
             $code = $e->statusCode;
             $status = self::HTTP_STATUS_TEXT[$code] ?? 'Error';
             $debug = self::intValue($this->config('debug', 0), 0);
-            $message = $e->getMessage();
             $showMessage = $debug >= 1 || in_array($code, [400, 422, 429], true) || $e instanceof SessionLockException;
-            $msgHtml = ($showMessage && $message !== '')
+            $message = $showMessage ? $e->getMessage() : '';
+            if ($message === '' && $code >= 500) {
+                $message = self::SERVER_ERROR_MESSAGE;
+            }
+            $msgHtml = $message !== ''
                 ? '<p style="color:#666;margin:1rem 0 0;">' . htmlspecialchars($message, ENT_QUOTES | ENT_HTML5, 'UTF-8') . '</p>'
                 : '';
 
@@ -1963,10 +2014,8 @@ namespace PFrame {
                         $params[$name] = $request->param($name);
                     }
                 }
-                $uri = $_SERVER['REQUEST_URI'] ?? '/';
                 Events::finishRequest([
-                    'method' => $request->method ?? (is_string($_SERVER['REQUEST_METHOD'] ?? null) ? $_SERVER['REQUEST_METHOD'] : 'UNKNOWN'),
-                    'path' => $request->path ?? (is_string($uri) ? (string) parse_url($uri, PHP_URL_PATH) : '/'),
+                    ...$this->requestTarget(),
                     'route' => $route,
                     'params' => $params,
                     'query' => $request->query ?? [],
@@ -1989,16 +2038,7 @@ namespace PFrame {
             $this->traceWritten = true;
             $this->performance->finishActiveTraceMeasures();
             $db = $this->dbIfInitialized();
-            $uri = $_SERVER['REQUEST_URI'] ?? '/';
-            $path = is_string($uri) ? parse_url($uri, PHP_URL_PATH) : '/';
-            $serverMethod = $_SERVER['REQUEST_METHOD'] ?? null;
             $httpStatus = http_response_code();
-            $method = is_string($serverMethod) ? strtoupper($serverMethod) : 'UNKNOWN';
-            $path = is_string($path) ? $path : '/';
-            if ($this->traceRequest !== null) {
-                $method = $this->traceRequest->method;
-                $path = $this->traceRequest->path;
-            }
             $status = $this->traceError !== null ? 500 : (is_int($httpStatus) ? $httpStatus : 200);
             if ($this->traceResponse !== null) {
                 $status = $this->traceResponse->status;
@@ -2009,8 +2049,7 @@ namespace PFrame {
                 'request_id' => $this->performance->requestId(),
                 'pid' => (int) getmypid(),
                 'sapi' => PHP_SAPI,
-                'method' => $method,
-                'path' => $path,
+                ...$this->requestTarget(),
                 'status' => $status,
                 'connection_aborted' => connection_aborted() === 1,
                 'fatal' => $this->traceFatal,
@@ -2137,7 +2176,8 @@ namespace PFrame {
 
         private function withErrorHandler(callable $callback): Response {
             set_error_handler(function (int $severity, string $message, string $file, int $line): bool {
-                if (!(error_reporting() & $severity)) {
+                // Po fatalu i exit() PHP pomija finally, więc handler zostaje aktywny do końca shutdownu.
+                if (!$this->handling || !(error_reporting() & $severity)) {
                     return false;
                 }
                 throw new \ErrorException($message, 0, $severity, $file, $line);
@@ -2158,35 +2198,80 @@ namespace PFrame {
                 return;
             }
 
-            register_shutdown_function(function (): void {
+            if (PHP_SAPI !== 'cli') {
+                // Komunikat wypisany przez PHP ujawnia ścieżki i wysyła status 200, zanim powstanie strona błędu.
+                ini_set('display_errors', '0');
+            }
+            register_shutdown_function(static function (): void {
                 $error = error_get_last();
                 $fatal = $error !== null && in_array($error['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR], true);
-                if ($fatal) {
-                    Log::error('Fatal error', [
-                        'message' => (string) $error['message'],
-                        'file' => (string) $error['file'],
-                        'line' => (int) $error['line'],
-                    ]);
-
-                    $debug = self::intValue(self::$instance?->config('debug', 0) ?? 0, 0);
-                    $body = $debug >= 3
-                        ? (string) $error['message'] . ' in ' . (string) $error['file'] . ':' . (int) $error['line']
-                        : 'Wystąpił błąd serwera.';
-
-                    if (!headers_sent()) {
-                        http_response_code(500);
-                        header('Content-Type: text/plain; charset=UTF-8');
-                        if (self::$instance !== null) {
-                            header('X-Request-ID: ' . self::$instance->requestId());
-                        }
-                    }
-                    echo $body;
-                }
-                self::$instance?->finishTraceAtShutdown($fatal ? $error['type'] : null);
-                self::$instance?->finishEventAtShutdown($fatal);
+                self::$instance?->finishAtShutdown($fatal ? $error : null);
             });
 
             self::$shutdownRegistered = true;
+        }
+
+        /** @param array{type: int, message: string, file: string, line: int}|null $fatal */
+        private function finishAtShutdown(?array $fatal): void {
+            $this->handling = false;
+            if ($fatal === null) {
+                $this->finishTraceAtShutdown(null);
+                $this->finishEventAtShutdown(false);
+                return;
+            }
+            $this->traceResponse = null;
+            if (str_starts_with($fatal['message'], 'Allowed memory size')) {
+                // Zapas na trace: przy wyczerpanym limicie właśnie on pokazuje, co zajęło pamięć.
+                ini_set('memory_limit', (string) (ini_parse_quantity((string) ini_get('memory_limit')) + self::FATAL_MEMORY_RESERVE_BYTES));
+            }
+            Log::error('Fatal error', [
+                'message' => $fatal['message'],
+                'file' => $fatal['file'],
+                'line' => $fatal['line'],
+                ...$this->requestContext(),
+            ]);
+            if (PHP_SAPI !== 'cli') {
+                $this->trackFatalRequest();
+            }
+            $this->performance->finishActiveTraceMeasures();
+            $this->closeSessionAtShutdown();
+            $this->finishEventAtShutdown(true);
+            $this->sendFatalResponse(new \ErrorException($fatal['message'], 0, $fatal['type'], $fatal['file'], $fatal['line']));
+            // Rozmiar trace'a nie ma górnej granicy, więc idzie ostatni: kolejny OOM zabierze najwyżej jego.
+            $this->finishTraceAtShutdown($fatal['type']);
+        }
+
+        /** Awaria przed handle() (np. brak połączenia z bazą) też ma zostawić trace i zdarzenie. */
+        private function trackFatalRequest(): void {
+            $this->traceStarted = true;
+            try {
+                $this->trackRequestEvent();
+            } catch (\Throwable $e) {
+                error_log('[PFrame] Request event failed: ' . $e::class);
+            }
+        }
+
+        private function sendFatalResponse(\ErrorException $fatal): void {
+            $debug = self::intValue($this->config('debug', 0), 0);
+            $message = $debug >= 3 ? $fatal->getMessage() . ' in ' . $fatal->getFile() . ':' . $fatal->getLine() : '';
+            if (PHP_SAPI === 'cli') {
+                echo $message !== '' ? $message : self::SERVER_ERROR_MESSAGE;
+                return;
+            }
+            if (headers_sent()) {
+                return;
+            }
+            // Bez adresów proxy i treści żądania: awaria nie może czekać na DNS ani czytać dużego uploadu.
+            $request = $this->traceRequest ?? Request::fromGlobalsWithProxies(maxBodyBytes: 0);
+            $response = $this->withErrorHandler(fn(): Response => $this->finalizeResponse(
+                $this->errorResponse(new HttpException(500, $message, $fatal), $request),
+                $request,
+            ));
+            while (ob_get_level() > 0 && @ob_end_clean()) {
+            }
+            // Rozłączony klient nie może przerwać shutdownu przed zapisem trace'a.
+            ignore_user_abort(true);
+            $response->send();
         }
 
         private function finishTraceAtShutdown(?int $fatal): void {
@@ -2197,29 +2282,29 @@ namespace PFrame {
                 $this->traceError = 'fatal';
                 $this->traceFatal = $fatal;
             }
-            if (session_status() === PHP_SESSION_ACTIVE) {
-                try {
-                    if (!$this->performance->measure('session.close', static fn(): bool => session_write_close())) {
-                        $this->traceError ??= 'session.close';
-                    }
-                } catch (\Throwable $e) {
-                    $this->traceError ??= 'session.close:' . $e::class;
-                }
-            }
+            $this->closeSessionAtShutdown();
             $this->logRequestTrace();
+        }
+
+        private function closeSessionAtShutdown(): void {
+            if (session_status() !== PHP_SESSION_ACTIVE) {
+                return;
+            }
+            try {
+                if (!$this->performance->measure('session.close', static fn(): bool => session_write_close())) {
+                    $this->traceError ??= 'session.close';
+                }
+            } catch (\Throwable $e) {
+                $this->traceError ??= 'session.close:' . $e::class;
+                error_log('[PFrame] Event shutdown session close failed: ' . $e::class);
+            }
         }
 
         private function finishEventAtShutdown(bool $fatal): void {
             if (!$this->eventDeferred || $this->eventWritten) {
                 return;
             }
-            if (session_status() === PHP_SESSION_ACTIVE) {
-                try {
-                    session_write_close();
-                } catch (\Throwable $e) { // @phpstan-ignore catch.neverThrown (session_write_close() wywołuje write() własnego handlera, który może rzucić wyjątek.)
-                    error_log('[PFrame] Event shutdown session close failed: ' . $e::class);
-                }
-            }
+            $this->closeSessionAtShutdown();
             $this->logRequestEvent($fatal);
         }
 
@@ -2256,11 +2341,7 @@ namespace PFrame {
                     $this->sendResponse($response);
                 } catch (\Throwable $e) {
                     $this->traceError = 'response.send:' . $e::class;
-                    Log::error('Response send failed', [
-                        'message' => $e->getMessage(),
-                        'file' => $e->getFile(),
-                        'line' => $e->getLine(),
-                    ]);
+                    Log::error('Response send failed', $this->exceptionContext($e));
 
                     if ($response instanceof SseResponse || headers_sent()) {
                         return;
@@ -4038,7 +4119,7 @@ namespace PFrame {
 
             $line = strtoupper($level) . ' ' . $msg;
             if ($ctx !== []) {
-                $line .= ' ' . json_encode($ctx, JSON_UNESCAPED_UNICODE);
+                $line .= ' ' . json_encode($ctx, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
             }
 
             self::toFile('app.log', $line);
@@ -4156,7 +4237,7 @@ namespace PFrame {
             }
             $actor = self::actor();
             $route = $info['route'];
-            if ($route !== null && in_array($route, self::aggregateRoutes(), true)) {
+            if ($route !== null && $info['status'] < 500 && in_array($route, self::aggregateRoutes(), true)) {
                 $claimed = $actor !== '' ? $actor : (is_numeric($info['params']['userId'] ?? null) ? 'user:' . $info['params']['userId'] : '');
                 if (self::countPoll($route, $claimed, $info['status'])) {
                     self::flushPolls();
